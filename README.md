@@ -4,14 +4,26 @@ Codex Pulse adds a **live, read-only timeline** beside your local Codex conversa
 
 ## Quick start
 
-To install the prebuilt plugin from GitHub, you need Codex with [conversation panels](https://developers.openai.com/plugins/build/extensions), the `codex plugin` command, and Node.js 22.12+ on the desktop app's `PATH`.
+You need Codex with [conversation panels](https://developers.openai.com/plugins/build/extensions), Git, and Node.js 22.12+ on the desktop app's `PATH`. Choose one way to install the prebuilt plugin from GitHub.
+
+**One-command install with npx**
+
+For the default `~/.codex` directory, run this command to install Pulse only in Codex and skip confirmation prompts.
+
+```sh
+npx -y plugins add ai-x-builder/codex-pulse --target codex --yes
+```
+
+**Install with the Codex CLI**
+
+Use these commands if you prefer the built-in marketplace or have a custom `CODEX_HOME`.
 
 ```sh
 codex plugin marketplace add ai-x-builder/codex-pulse
 codex plugin add codex-pulse@pulse-local
 ```
 
-In a local conversation, choose **New tab → Open → … → Pulse** on the right. Use **Customize** to pin it.
+After either install, open a local conversation and choose **New tab → Open → … → Pulse** on the right. Use **Customize** to pin it.
 
 ## Read the timeline
 
@@ -34,7 +46,7 @@ Pulse reads local logs and shows event summaries. It stops if it cannot verify t
 <details>
 <summary>Update or uninstall</summary>
 
-To update Pulse, fetch the latest marketplace revision and refresh the installed plugin.
+Both methods install `codex-pulse@pulse-local`. To update Pulse, fetch the latest marketplace revision and refresh the installed plugin with the Codex CLI.
 
 ```sh
 codex plugin marketplace upgrade pulse-local

@@ -19,6 +19,12 @@ export async function verifyDistribution(root) {
   assert.equal(market.plugins.length, 1)
   const [entry] = market.plugins
   assert.deepEqual(entry.source, { source: 'local', path: './' + pluginDir })
+
+  // The plugins CLI discovers local plugins by string path before reading the Codex catalog.
+  const discovery = await json(join(root, '.plugin/marketplace.json'))
+  assert.equal(discovery.name, market.name)
+  assert.deepEqual(discovery.plugins, [{ name: entry.name, source: entry.source.path }])
+
   const plugin = await json(join(dir, 'plugin.json'))
   assert.equal(entry.name, plugin.name)
   assert.equal(plugin.name, pkg.name)
