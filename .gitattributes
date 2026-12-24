@@ -1,0 +1,2 @@
+# Keep published bytes stable and collapse generated files in GitHub reviews.
+plugins/codex-pulse/dist/** -text linguist-generated=true

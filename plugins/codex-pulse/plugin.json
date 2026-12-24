@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-pulse",
+  "version": "0.1.0",
+  "description": "Follow tool calls, skills, and subagents in a live, read-only timeline alongside your local Codex conversation.",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Codex Pulse",
+        "shortDescription": "See what Codex is doing without interrupting your task.",
+        "category": "Developer Tools",
+        "capabilities": ["Interactive", "Read"],
+        "brandColor": "#087D70",
+        "logo": "./assets/pulse.svg",
+        "composerIcon": "./assets/pulse.svg"
+      }
+    }
+  }
+}

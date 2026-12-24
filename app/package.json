@@ -1,0 +1,43 @@
+{
+  "name": "codex-pulse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=../plugins/codex-pulse/assets --watch-path=../plugins/codex-pulse/plugin.json --watch-path=vite.config.ts --watch-path=package.json --watch-path=scripts scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --import tsx --test tests/unit/*.test.ts",
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts && npm run test:app-server && npm run test:lifecycle",
+    "test:app-server": "node tests/e2e/app-server.mjs",
+    "test:lifecycle": "node tests/e2e/experiment/lifecycle.mjs",
+    "test:bridge": "PULSE_UI_TEST=1 node tests/e2e/app-server.mjs",
+    "test:repository": "node tests/e2e/repository.mjs",
+    "test:e2e": "node --import tsx --test tests/e2e/*.test.ts && npm run test:bridge && npm run test:repository -- --with-panel",
+    "verify": "npm run typecheck && npm run build && npm test && npm run test:integration && npm run test:e2e"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@openai/mcp-extensions": "0.3.0",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.61.1",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vite-plugin-singlefile": "2.3.4"
+  }
+}

@@ -1,0 +1,124 @@
+:root {
+  color-scheme: light dark;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  --page: light-dark(#fff, #202020);
+  --soft: light-dark(#f4f5f6, #303030);
+  --hover: light-dark(#f7f7f7, #282828);
+  --rule: light-dark(#e7e7e8, #383838);
+  --ink: light-dark(#202124, #f3f3f3);
+  --muted: light-dark(#696d73, #aeafb3);
+  --faint: light-dark(#75777c, #a1a1a8);
+  --green: light-dark(#087659, #67d3ae);
+  --blue: light-dark(#2561b9, #8bb9ff);
+  --purple: light-dark(#8651bc, #c9a0ff);
+  --red: light-dark(#c83131, #ff9d93);
+  --amber: light-dark(#985714, #f1bd80);
+  --pad: clamp(12px, 4vw, 20px);
+  color: var(--ink);
+  background: var(--page);
+}
+:root[data-theme=dark] { color-scheme: dark }
+:root[data-theme=light] { color-scheme: light }
+* { box-sizing: border-box }
+body, ol, h1, p { margin: 0 }
+body { overflow: hidden }
+main { height: 100dvh; display: flex; flex-direction: column; overflow: auto }
+svg { flex: none }
+button, select { font: inherit; color: inherit; border: 0; background: none; padding: 0 }
+button, .turn-select, select, summary { cursor: pointer }
+button:hover, .turn-select:hover { background: var(--soft) }
+button, .turn-select { display: inline-flex; align-items: center; justify-content: center; border-radius: 6px }
+:focus-visible, .turn-select:focus-within { outline: 2px solid var(--blue); outline-offset: -2px }
+.clip { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+.line { display: flex; align-items: center; gap: 8px }
+header { padding: 0 var(--pad); min-height: 46px; border-bottom: 1px solid var(--rule) }
+.mark { color: var(--green) }
+h1 { font-size: 15px; letter-spacing: -.3px; font-weight: 650 }
+.subtitle { color: var(--muted); font-size: 12px }
+.synced { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap }
+header button { margin-right: -5px; width: 26px; height: 26px }
+.overview { padding: 13px var(--pad) 5px }
+.turn-select { position: relative; padding: 2px 5px; margin-left: -5px; gap: 4px; font-weight: 600 }
+select { position: absolute; inset: 0; width: 100%; opacity: 0 }
+.phase { display: inline-flex; align-items: center; gap: 6px; font-size: 12px }
+.phase b { width: 6px; height: 6px; border-radius: 50%; background: currentColor }
+.running { color: var(--blue) }
+.phase.completed, .live b { color: var(--green) }
+.waiting, .interrupted { color: var(--amber) }
+.failed, sup { color: var(--red) }
+.elapsed { margin-left: auto; font-size: 16px; font-weight: 550; letter-spacing: .2px }
+.recent { font-size: 12px; margin-top: 5px }
+.recent > :first-child { flex: none; color: var(--muted) }
+nav {
+  display: flex; gap: clamp(8px, calc(18vw - 44px), 24px); padding: 0 var(--pad);
+  border-bottom: 1px solid var(--rule); overflow-x: auto; flex: none;
+}
+nav button {
+  flex: none; border-radius: 0; color: var(--muted); min-height: 36px; font-size: 12px;
+  border-bottom: 2px solid transparent; padding: 4px 0 2px;
+}
+nav button:hover, nav button[aria-pressed=true] { color: var(--ink); background: transparent }
+nav button[aria-pressed=true] { font-weight: 600; border-color: currentColor }
+sup { margin-left: 4px; font: inherit; font-size: 11px }
+.timeline { flex: 1; min-height: 80px; position: relative }
+.scroll { height: 100%; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin }
+.earlier, .latest { font-size: 12px; padding: 5px 11px; margin: 5px auto; display: flex; color: var(--muted) }
+.latest {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); gap: 5px;
+  color: var(--ink); border: 1px solid var(--rule); border-radius: 20px;
+  background: var(--page); box-shadow: 0 2px 8px #0001;
+}
+ol { padding: 6px 0; list-style: none }
+li { position: relative }
+li:not(:last-child)::before {
+  content: ''; position: absolute; top: 38px; bottom: -8px; left: calc(var(--pad) + 12px);
+  background: var(--rule); width: 1px; pointer-events: none;
+}
+summary {
+  display: grid; grid-template-columns: 25px minmax(0, 1fr) auto 13px; gap: 7px;
+  align-items: start; padding: 10px var(--pad);
+}
+summary::-webkit-details-marker { display: none }
+summary:hover, details[open] { background: var(--hover) }
+.node {
+  color: var(--muted); background: var(--soft); width: 25px; height: 25px; border-radius: 50%;
+  display: grid; place-items: center; margin-top: 1px;
+}
+.skill .node { color: var(--purple) }
+.agent .node { color: var(--blue) }
+.turn .node { color: var(--green) }
+.skill .node, .agent .node, .turn .node { background: color-mix(in srgb, currentColor 10%, var(--page)) }
+.row { padding-left: 3px }
+strong { display: block; font-weight: 550; line-height: 20px }
+.meta { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 11.5px; margin-top: 2px }
+.meta i { border-radius: 50%; width: 2px; height: 2px; background: currentColor }
+summary time { color: var(--muted); font-size: 11px; line-height: 20px }
+.arrow { color: var(--faint); margin-top: 3px }
+details[open] .arrow { transform: rotate(90deg) }
+details[open] strong { white-space: normal; overflow-wrap: anywhere }
+.detail { font-size: 12px; padding: 0 var(--pad) 13px calc(var(--pad) + 35px); color: var(--muted); overflow-wrap: anywhere }
+.detail p { margin-top: 4px }
+footer { padding: 8px var(--pad); border-top: 1px solid var(--rule); color: var(--muted); font-size: 11px; flex-wrap: wrap }
+footer .phase { font-size: inherit }
+.alias { margin-left: auto; font-family: ui-monospace, monospace }
+.notice { display: flex; gap: 8px; padding: 8px var(--pad); color: var(--amber); font-size: 12px }
+.empty {
+  display: flex; flex: 1; flex-direction: column; gap: 10px; align-items: center;
+  justify-content: center; text-align: center; color: var(--muted); padding: 24px; line-height: 1.7;
+}
+.scroll .empty { min-height: 85% }
+@media (max-width: 315px) {
+  .subtitle { display: none }
+  nav { justify-content: space-between; gap: 7px }
+  .line { gap: 6px }
+  summary { gap: 4px }
+}
+@media (max-width: 280px) {
+  nav button, sup { font-size: 11px }
+  nav { gap: 5px }
+}
+@media (max-height: 370px) {
+  .overview { padding-top: 6px; padding-bottom: 0 }
+  header { min-height: 35px }
+}
