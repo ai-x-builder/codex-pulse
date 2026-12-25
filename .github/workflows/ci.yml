@@ -5,7 +5,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -16,6 +16,10 @@ jobs:
           node-version: 24.12.0
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: Install Codex sandbox and shell test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap zsh
       - name: Install Codex CLI outside the checkout
         run: |
           npm install --prefix "$RUNNER_TEMP/pulse-cli" --no-audit --no-fund @openai/codex@0.180.0-alpha.5.1
@@ -24,7 +28,7 @@ jobs:
         run: node app/tests/e2e/repository.mjs
       - run: npm ci
         working-directory: app
-      - run: npx playwright install chromium
+      - run: npx playwright install --with-deps chromium
         working-directory: app
       - run: npm run verify
         working-directory: app
