@@ -20,6 +20,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap zsh
+      - name: Verify the Codex sandbox can create namespaces
+        run: |
+          # Ubuntu 24.04 ships the Bubblewrap AppArmor profile separately.
+          if ! bwrap --unshare-user --unshare-net --ro-bind / / /bin/true; then
+            sudo apt-get install -y --no-install-recommends apparmor-profiles apparmor-utils
+            sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+            bwrap --unshare-user --unshare-net --ro-bind / / /bin/true
+          fi
       - name: Install Codex CLI outside the checkout
         run: |
           npm install --prefix "$RUNNER_TEMP/pulse-cli" --no-audit --no-fund @openai/codex@0.180.0-alpha.5.1
