@@ -210,8 +210,10 @@ test('English controls and durations, with evidence labels independent of event 
     event(6, { ...skill, title: 'review · Instructions read', status: 'unknown' }),
     event(7, { kind: 'agent', title: 'Subagent · reviewer', status: 'waiting' }),
   ]))
-  await f.getByText('Local log connected', { exact: true }).waitFor()
-  assert.match(await f.getByTitle('Last updated').innerText(), /^Updated \d\d:\d\d:\d\d$/)
+  const footer = f.locator('footer')
+  await footer.getByText('Connected', { exact: true }).waitFor()
+  assert.match(await footer.getByTitle('Last updated').innerText(), /^\d\d:\d\d:\d\d$/)
+  assert.equal(await f.locator('header time').count(), 0)
   assert.equal(await f.getByTitle('Thread identifier').innerText(), '#alpha')
   const pause = f.getByRole('button', { name: 'Pause updates' })
   assert.equal(await pause.getAttribute('title'), 'Pause updates')
@@ -313,7 +315,7 @@ test('log status, retries and skipped entries use English throughout replay', as
   await p.send({ id: update.id, result: batch(2, false) })
   await f.getByText(/Waiting for the first event/).waitFor()
   assert.match(await footer.innerText(), /2 entries skipped/)
-  assert.match(await footer.innerText(), /Local log connected/)
+  assert.ok(await footer.getByText('Connected', { exact: true }).isVisible())
   assert.deepEqual(p.errors, [])
 })
 
@@ -417,23 +419,27 @@ test('pause freezes an in-flight delta and resumes once with its rotated cursor'
   const f = p.frame
   await p.enter(snapshot('alpha', [event(1, { status: 'running' })]))
   const poll = await p.next('tools/call')
+  const updated = f.locator('footer').getByTitle('Last updated')
+  const before = await updated.innerText()
   await f.getByRole('button', { name: 'Pause updates' }).click()
   await f.getByText('Updates paused').waitFor()
   const cursor = 'n'.repeat(32)
   await p.send({ id: poll.id, result: result({
     ok: true, session: 'alpha', cursor, skipped: 1, reset: false, more: true,
-    turns: [], events: [event(1, { status: 'failed' }), event(2)], updatedAt: Date.now(),
+    turns: [], events: [event(1, { status: 'failed' }), event(2)], updatedAt: Date.now() + 5000,
   }) })
   await p.quiet()
   assert.equal(await f.locator('li').count(), 1)
   assert.equal(await f.locator('li .meta span').innerText(), 'Running')
   assert.equal(await f.locator('sup').count(), 0)
+  assert.equal(await updated.innerText(), before)
   assert.doesNotMatch(await f.locator('footer').innerText(), /skipped/)
   await f.getByRole('button', { name: 'Resume updates' }).click()
   const next = await p.next('tools/call')
   assert.deepEqual(next.params.arguments, { cursor })
   assert.equal(await f.locator('li').count(), 2)
   assert.equal(await f.locator('sup').innerText(), '1')
+  assert.notEqual(await updated.innerText(), before)
   assert.match(await f.locator('footer').innerText(), /1 entry skipped/)
   // Losing the binding must clear the screen even while paused.
   await f.getByRole('button', { name: 'Pause updates' }).click()
@@ -468,6 +474,7 @@ test('scrolling, filters, safe details, narrow dark theme, pause, hide and retry
   await f.locator('html[data-theme=dark]').waitFor()
   assert.ok(await f.locator('main').evaluate(el => el.scrollWidth === el.clientWidth))
   assert.ok(await f.locator('nav').evaluate(el => el.scrollWidth <= el.clientWidth), 'filters fit at 266px')
+  assert.ok(await f.locator('footer').evaluate(el => el.scrollWidth <= el.clientWidth), 'footer fits at 266px')
   const tops = await f.locator('nav button').evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().top))
   assert.equal(new Set(tops).size, 1, 'filters stay on one line at 266px')
   await p.quiet()

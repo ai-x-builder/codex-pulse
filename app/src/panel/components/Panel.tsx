@@ -31,12 +31,9 @@ export function Panel({ onDispose }: { onDispose: () => void }) {
       <Activity className="mark" size={19} strokeWidth={2.25}/>
       <h1>Pulse</h1>
       <span className="subtitle">Timeline</span>
-      {data && <>
-        <time className="synced" title="Last updated">Updated {clock.format(data.updatedAt)}</time>
-        <button aria-label={pauseText} title={pauseText} onClick={() => pause(!paused)}>
-          {paused ? <Play size={15}/> : <Pause size={15}/>}
-        </button>
-      </>}
+      {data && <button aria-label={pauseText} title={pauseText} onClick={() => pause(!paused)}>
+        {paused ? <Play size={15}/> : <Pause size={15}/>}
+      </button>}
     </header>
     {issue && <div role="status" className={'notice' + (data ? '' : ' empty')}>
       <CircleAlert size={17}/><span>{problems[issue]}{retrying && !paused && !data && ' Retrying automatically.'}</span>
@@ -44,12 +41,17 @@ export function Panel({ onDispose }: { onDispose: () => void }) {
     {data ? <>
       <Session key={data.session} data={data}/>
       <footer className="line">
-        <span className={'phase ' + (paused || issue ? 'idle' : 'live')}><b/>
-          {paused ? 'Updates paused' : issue ? 'Retrying…' : data.more ? 'Replaying history…' : 'Local log connected'}
-        </span>
+        <div className="line">
+          <span className={'phase ' + (paused || issue ? 'idle' : 'live')}><b/>
+            {paused ? 'Updates paused' : issue ? 'Retrying…' : data.more ? 'Replaying history…' : 'Connected'}
+          </span>
+          <time title="Last updated">{clock.format(data.updatedAt)}</time>
+        </div>
         {data.skipped > 0 && <span className="waiting">{data.skipped} {data.skipped === 1 ? 'entry' : 'entries'} skipped</span>}
-        <span className="alias" title="Thread identifier">#{data.session.slice(0, 8)}</span>
-        <span className="version" title="Panel version">v{version}</span>
+        <div className="line identity">
+          <span className="alias" title="Thread identifier">#{data.session.slice(0, 8)}</span>
+          <span className="version" title="Panel version">v{version}</span>
+        </div>
       </footer>
     </> : !issue && <div className="empty" role="status"><Activity size={20}/>Connecting to this thread…</div>}
   </main>

@@ -36,8 +36,7 @@ header { padding: 0 var(--pad); min-height: 46px; border-bottom: 1px solid var(-
 .mark { color: var(--green) }
 h1 { font-size: 15px; letter-spacing: -.3px; font-weight: 650 }
 .subtitle { color: var(--muted); font-size: 12px }
-.synced { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap }
-header button { margin-right: -5px; width: 26px; height: 26px }
+header button { margin-left: auto; margin-right: -5px; width: 26px; height: 26px }
 .overview { padding: 13px var(--pad) 5px }
 .turn-select { position: relative; padding: 2px 5px; margin-left: -5px; gap: 4px; font-weight: 600 }
 select { position: absolute; inset: 0; width: 100%; opacity: 0 }
@@ -111,8 +110,9 @@ details[open] strong, .skill summary strong { white-space: normal; overflow-wrap
 .detail p { margin-top: 4px }
 footer { padding: 8px var(--pad); border-top: 1px solid var(--rule); color: var(--muted); font-size: 11px; flex-wrap: wrap }
 footer .phase { font-size: inherit }
-.alias { margin-left: auto; font-family: ui-monospace, monospace }
-.version { padding-left: 8px; border-left: 1px solid var(--rule); line-height: 1; color: var(--muted) }
+footer time, .version { padding-left: 9px; border-left: 1px solid var(--rule); line-height: 1.2 }
+.identity { margin-left: auto }
+.alias { font-family: ui-monospace, monospace }
 .notice { display: flex; gap: 8px; padding: 8px var(--pad); color: var(--amber); font-size: 12px }
 .empty {
   display: flex; flex: 1; flex-direction: column; gap: 10px; align-items: center;
@@ -122,7 +122,7 @@ footer .phase { font-size: inherit }
 @media (max-width: 315px) {
   .subtitle { display: none }
   footer.line { gap: 5px; font-size: 10.5px }
-  .version { padding-left: 5px }
+  footer time, .version { padding-left: 5px }
   nav button { min-height: 30px }
   .line { gap: 6px }
   summary { gap: 4px }
