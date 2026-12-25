@@ -20,7 +20,14 @@ export function duration(ms: number) {
 }
 
 export function turnDuration(turn: Turn, updated: number) {
-  if (turn.durationMs != null) return elapsed(turn.durationMs)
   const end = turn.endedAt ?? (['running', 'waiting'].includes(turn.status) ? updated : undefined)
-  if (turn.startedAt != null && end != null && end >= turn.startedAt) return elapsed(end - turn.startedAt)
+  const ms = turn.durationMs ?? (turn.startedAt != null && end != null ? end - turn.startedAt : undefined)
+  if (ms == null || ms < 0) return
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return seconds + 's'
+  if (seconds >= 3600) return elapsed(ms)
+  return Math.floor(seconds / 60) + 'm ' + String(seconds % 60).padStart(2, '0') + 's'
 }
+
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+export const compactCount = (n: number) => compact.format(n).replace('K', 'k')

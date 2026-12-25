@@ -25,9 +25,18 @@ export const eventPhases = [
 // Shared wire format. The only IDs in view data are local aliases.
 const status = z.enum(['running', 'completed', 'failed', 'interrupted', 'waiting', 'unknown'])
 const timestamp = z.int().min(0).max(8640000000000000)
+const count = z.int().nonnegative()
+// Cached input and reasoning output are included in their respective totals.
+export const tokenUsageSchema = z.object({
+  total: count, input: count, output: count, cached: count.optional(), reasoning: count.optional(),
+}).refine(u => u.total === u.input + u.output &&
+  (u.cached == null || u.cached <= u.input) && (u.reasoning == null || u.reasoning <= u.output))
+export type TokenUsage = z.infer<typeof tokenUsageSchema>
+
 const turn = z.object({
   id: z.string(), number: z.int(), status, startedAt: timestamp.optional(),
   endedAt: timestamp.optional(), durationMs: z.number().optional(),
+  usage: tokenUsageSchema.optional(),
 })
 const event = z.object({
   id: z.string(), turnId: z.string(), at: timestamp, title: z.string(), status,

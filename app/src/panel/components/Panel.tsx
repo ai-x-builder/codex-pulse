@@ -1,9 +1,11 @@
+import { useState } from 'react'
 import { Activity, CircleAlert, Pause, Play } from 'lucide-react'
 import { version } from '../../../package.json'
 import type { Issue } from '../feed'
 import { clock } from '../format'
 import { usePulse } from '../hooks/usePulse'
 import { Session } from './Session'
+import { TurnMetric } from './TurnMetric'
 
 interface PanelProps {
   messages: Record<Issue | 'connecting' | 'identifier', string>
@@ -11,22 +13,30 @@ interface PanelProps {
 }
 
 export function Panel({ messages, onDispose }: PanelProps) {
-  const { data, issue, paused, retrying, pause } = usePulse(onDispose)
+  const feed = usePulse(onDispose)
+  return <PanelView key={feed.data?.session} messages={messages} feed={feed}/>
+}
+
+function PanelView({ messages, feed }: { messages: PanelProps['messages'], feed: ReturnType<typeof usePulse> }) {
+  const { data, issue, paused, retrying, pause } = feed
+  const [selected, select] = useState('')
+  const turn = data?.turns.find(t => t.id === selected) ?? data?.turns.at(-1)
   const pauseText = paused ? 'Resume updates' : 'Pause updates'
   return <main>
     <header className="line">
       <Activity className="mark" size={19} strokeWidth={2.25}/>
       <h1>Pulse</h1>
       <span className="subtitle">Timeline</span>
-      {data && <button aria-label={pauseText} title={pauseText} onClick={() => pause(!paused)}>
+      {data && <button className="pause" aria-label={pauseText} title={pauseText} onClick={() => pause(!paused)}>
         {paused ? <Play size={15}/> : <Pause size={15}/>}
       </button>}
+      {data && turn && <TurnMetric turn={turn} updatedAt={data.updatedAt}/>}
     </header>
     {issue && <div role="status" className={'notice' + (data ? '' : ' empty')}>
       <CircleAlert size={17}/><span>{messages[issue]}{retrying && !paused && !data && ' Retrying automatically.'}</span>
     </div>}
     {data ? <>
-      <Session key={data.session} data={data}/>
+      <Session data={data} turn={turn} select={select}/>
       <footer className="line">
         <div className="line">
           <span className={'phase ' + (paused || issue ? 'idle' : 'live')}><b/>

@@ -90,6 +90,9 @@ await runExperiment(async ({ call, model, cwd, home, marketplace, pluginId, trac
     if (open) {
       assert.equal(snapshot.turns.length, 1)
       assert.equal(snapshot.turns[0].status, 'running')
+      assert.deepEqual(snapshot.turns[0].usage, t === a
+        ? { total: 1100, input: 1000, cached: 100, output: 100, reasoning: 10 }
+        : undefined)
       assert.equal(snapshot.events.filter(e => e.kind === 'tool').length, t.label === 'A' ? 1 : 0)
     }
     return snapshot
@@ -112,12 +115,17 @@ await runExperiment(async ({ call, model, cwd, home, marketplace, pluginId, trac
     t.release()
     await waitFor(t.label + ' completion delta', async () => {
       const update = await pulse(t)
-      return update.turns.some(turn => turn.status === 'completed')
+      const completed = update.turns.find(turn => turn.status === 'completed')
+      if (!completed) return false
+      assert.deepEqual(completed.usage, t === a
+        ? { total: 3200, input: 3000, cached: 300, output: 200, reasoning: 20 }
+        : { total: 3100, input: 3000, cached: 300, output: 100, reasoning: 10 })
+      return true
     })
     await verify(t, 'completed')
     if (t === a) await verify(b, 'inProgress')
   }
   assert.equal(model.requests, 3)
   if (!marketplace) console.log(`✓ ${calls}/${calls} raw tools/call params._meta.threadId matched (no CODEX_THREAD_ID)`)
-  console.log('✓ independent completion deltas, one original Turn per thread')
+  console.log('✓ independent completion deltas and token totals, one original Turn per thread')
 }, { marketplace: process.argv.includes('--marketplace') })

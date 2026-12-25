@@ -3,6 +3,7 @@ import { duration, fields, identify, key, ms, result, status, tag } from './evid
 import type { Fields, Tool } from './evidence.js'
 import { CommandLinks } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
+import { TokenCounts } from './usage.js'
 
 type Activity = {
   id: string
@@ -59,6 +60,7 @@ const seconds = (v: unknown) => typeof v === 'number' ? ms(v * 1000) : undefined
 export class Timeline {
   private turns = new Map<string, State>()
   private active?: State
+  private tokens = new TokenCounts()
   private pendingContext?: string
   // Unscoped acknowledgements may repeat before the next turn boundary.
   private noticeCalls?: Set<string>
@@ -76,6 +78,12 @@ export class Timeline {
     this.changedTurns.clear()
     this.changedEvents.clear()
     return { turns, events }
+  }
+
+  invalidateUsage() {
+    this.tokens.begin(false)
+    const s = this.active
+    if (s?.turn.usage && !isTerminal(s.turn.status)) this.update(s, { usage: undefined })
   }
 
   private select(id: string, begin: boolean, at: number): State {
@@ -96,6 +104,7 @@ export class Timeline {
       this.active.anonymous = false
       return this.active
     }
+    this.tokens.begin(begin && (!this.active || isTerminal(this.active.turn.status)))
     const number = ++this.turnCount
     const turn: Turn = { id: 't' + number, number, status: 'unknown' }
     const state: State = {
@@ -219,6 +228,20 @@ export class Timeline {
       return
     }
     const turnId = explicitTurn || (started.has(type) ? '' : this.pendingContext ?? '')
+    if (raw.type === 'event_msg' && outer.type === 'token_count') {
+      // Usually unscoped. A count may update the open turn, never create one.
+      const s = this.active
+      if (p.info == null || [p.turn_id, p.turnId].some(id => id != null && (!explicitTurn || id !== explicitTurn)) ||
+          (s?.turn.startedAt != null && at < s.turn.startedAt)) return
+      // An app notification alone doesn't start a different model turn.
+      const owner = !explicitTurn && this.noticeCalls ? '' : turnId
+      const target = owner ? this.turns.get('id:' + owner) : s
+      if (explicitTurn && !target) return
+      const active = s?.turn.startedAt != null && !isTerminal(s.turn.status)
+      const usage = this.tokens.observe(fields(p.info), active && target === s)
+      if (active) this.update(s, { usage })
+      return
+    }
     const turn = () => this.select(turnId, started.has(type), at)
     if (started.has(type) || ended.has(type)) return this.lifecycle(turn(), type, at, p)
     const recordId = key(p.call_id ?? p.callId ?? p.id)

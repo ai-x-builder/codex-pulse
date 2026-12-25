@@ -32,8 +32,9 @@ After either install, open a local conversation and choose **New tab → Open �
   <img src="docs/images/preview-light.webp" alt="Compact timeline with plan progress, three subagents, a failed type check, and running integration tests" width="340">
 </picture>
 
-Pulse loads the thread's history and checks for updates about once a second while visible. The overview shows the turn status, elapsed time, and activity counts. The timeline lists individual events. A plan bar appears only when the log reports steps and their status.
+Pulse loads the thread's history and checks for updates about once a second while visible. The header shows elapsed time for the selected turn. The overview shows its status and activity counts. A plan bar appears only when the log reports steps and their status.
 
+- **Turn usage** appears when the log provides reliable counts. Click the time to the right of Pause to switch to the turn's token count, such as **126.4k**. Click again to return to time. Hover over the count or focus it with Tab for the exact input and output totals. Cached input and reasoning output are included in those totals. Pulse uses the main thread's counts only. When you select a turn without usage data, Pulse shows time and remembers your preference for the next turn with data.
 - **Compact** labels common actions such as **Inspect workspace** and **Check types and run tests**. Two consecutive successful file edits collapse into **Edit files · 2 edits**. Other repeated actions group after three successful calls. Expand any group for individual timings or use **Detailed** for the full sequence.
 - **Unknown** means that the log does not establish the outcome. Pulse filters out Codex app notifications and keeps genuine unconfirmed calls visible. Failed, waiting, interrupted, running, and unconfirmed tool calls stay separate.
 - In **Compact**, wider panels show each event's offset from the start of the turn on the left and its duration on the right. Group headers show **Latest** beside the count, using the time of the newest event in the group, even when collapsed. On narrow panels, expand an event for both times and the underlying tool.

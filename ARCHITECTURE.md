@@ -9,7 +9,7 @@ Codex is the only supported host. The [server entrypoint](app/src/server/index.t
 - The [MCP layer](app/src/server/mcp.ts) registers the panel and both tools. It owns the strict argument schemas, app-only visibility and read-only annotations. The adapter supplies the host's entrypoint metadata and resource URI.
 - The [session layer](app/src/server/session.ts) calls [`ActivitySource.bind`](app/src/server/source.ts) on every request. The returned binding pairs a private session key with a factory for a fresh reader. A refresh checks that key against the cursor owner before resuming the existing reader. Only the session layer issues cursors and public session aliases.
 - Each reader converts host records into a [`TimelineDelta`](app/src/shared/protocol.ts) with normalized turns and events, replay flags and a skipped-record count. The adapter verifies ownership, constructs summaries from allowlisted values and maps source errors to public problem codes.
-- The session layer validates each delta and strips unknown fields from the batch, turns, events and nested plans before issuing a cursor. The [panel](app/src/panel/feed.ts) reuses the same schema to validate the host response before merging changes. Both sides derive their TypeScript types from these schemas.
+- The session layer validates each delta and strips unknown fields from the batch, turns, events, nested plans and token counts before issuing a cursor. The [panel](app/src/panel/feed.ts) reuses the same schema to validate the host response before merging changes. Both sides derive their TypeScript types from these schemas.
 
 ## Request flow
 
@@ -74,6 +74,12 @@ The reader expects an append-only log. It checks file identity, size, change tim
 - The [identifier parser](app/src/server/adapters/codex/timeline/identifiers.ts) retains short plugin and skill names separately. Pulse recognizes structured `plugin://` mentions in user input, qualified skill names, plugin cache and repository skill paths, MCP plugin IDs, and connector names in the `codex_apps` namespace. It never scans chat text for mentions or treats an arbitrary server name as a plugin. A **Script** label on an MCP request describes the wrapper's status. The actual tool can have a separate result.
 - Subagent activity requires an explicit association in the parent log. After an agent finishes, a `followup_task` call and a matching interaction in the same turn start a separate interval. Sending a message alone cannot restart the timer. Pulse never follows child threads automatically or sums parallel durations. When a rollout declares an inherited history boundary, the reader skips records before it.
 
+### Turn usage
+
+The [token counter](app/src/server/adapters/codex/timeline/usage.ts) reads cumulative `event_msg.token_count` snapshots in the bound log. A fresh log starts at zero. The counter subtracts the baseline at turn start from the latest verified totals. Each update replaces the selected turn's usage without adding timeline events or changing activity counts. Repeated snapshots add nothing. The optional cached and reasoning counts are subsets of input and output, respectively.
+
+When present, `last_token_usage` checks the increase since the previous snapshot. A turn with no new count leaves the next baseline unconfirmed until a matching request establishes continuity. Inherited history, skipped records, conflicting increases and counter resets can leave usage unavailable. The reader retains only normalized counts across batches and resets them on replay. The panel reads no child logs and makes no additional calls to display [the header and breakdown](app/src/panel/components/TurnMetric.tsx).
+
 ### Panel views and counts
 
 The [panel projection](app/src/panel/projection.ts) works on a single turn after merging updates by event ID. Compact folds a completed wrapper into its verified commands, retaining the wrapper in the expanded evidence. A failed command keeps its own outcome. Detailed shows the separate underlying rows. Logs without sufficient linkage can still show both calls.
@@ -126,7 +132,7 @@ To capture the sample panel with synthetic data, run `PULSE_PREVIEWS=1 node --im
 
 After [installing Pulse from GitHub](README.md#quick-start), check these interactions in the Codex desktop app.
 
-1. Open and pin Pulse in a local conversation. Verify that history loads and the connected panel's footer shows the installed version.
+1. Open and pin Pulse in a local conversation. Verify that history loads and the connected panel's footer shows the installed version. When the switch icon appears beside the time, switch to usage, hover for the breakdown, and check the value follows the selected turn.
 2. Switch between **Compact** and **Detailed**. Check that activity counts stay the same and **Issues** shows failed, interrupted and waiting actions.
 3. Expand **Subagents** and check the individual timers. Verify that reading a skill is distinct from executing it.
 4. Switch between two active local conversations. Confirm that each has its own label and timeline. Close and reopen Pulse and check that updates resume without a new message or turn.

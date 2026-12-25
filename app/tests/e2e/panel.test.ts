@@ -8,7 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { chromium } from 'playwright'
 import { version } from '../../package.json'
 import { pluginRoot } from '../../scripts/paths.mjs'
-import type { PulseEvent, PulseResult } from '../../src/shared/protocol.js'
+import type { PulseEvent, PulseResult, TokenUsage } from '../../src/shared/protocol.js'
 
 type Rpc = {
   method?: string
@@ -189,9 +189,9 @@ const event = (n: number, data: Partial<PulseEvent> = {}): PulseEvent => ({
   id: 'e' + n, turnId: 't1', title: 'Shell · git', at: startedAt + 1000 * n,
   kind: 'tool', status: 'completed', durationMs: 250, evidence: 'Tool call', ...data,
 })
-function snapshot(session: string, events: PulseEvent[], reset = true) {
+function snapshot(session: string, events: PulseEvent[], reset = true, usage?: TokenUsage) {
   return result({ ok: true, reset, session, more: false, cursor: session.padEnd(32, '0'),
-    turns: [{ id: 't1', number: 1, status: 'running', startedAt }], events,
+    turns: [{ id: 't1', number: 1, status: 'running', startedAt, usage }], events,
     updatedAt: Date.now(), skipped: 0 })
 }
 
@@ -213,7 +213,7 @@ test('English controls and durations, with evidence labels independent of event 
   const footer = f.locator('footer')
   await footer.getByText('Connected', { exact: true }).waitFor()
   assert.match(await footer.getByTitle('Last updated').innerText(), /^\d\d:\d\d:\d\d$/)
-  assert.equal(await f.locator('header time').count(), 0)
+  assert.ok(await f.locator('header time[aria-label="Turn duration"]').isVisible())
   assert.equal(await f.getByTitle('Thread identifier').innerText(), '#alpha')
   const pause = f.getByRole('button', { name: 'Pause updates' })
   assert.equal(await pause.getAttribute('title'), 'Pause updates')
@@ -225,7 +225,6 @@ test('English controls and durations, with evidence labels independent of event 
   ])
   assert.match(await meta.nth(3).innerText(), /250\s*ms\b/)
   assert.match(await meta.nth(4).innerText(), /1\.5\s*s\b/)
-  assert.ok(await f.getByLabel('Turn duration').isVisible())
   const filters = f.getByRole('navigation', { name: 'Filter events' })
   assert.deepEqual((await filters.getByRole('button').allInnerTexts()).map(label => label.replace(/\s+/g, '')), [
     'All', 'Plugin6', 'Subagents1', 'Issues2',
@@ -235,6 +234,87 @@ test('English controls and durations, with evidence labels independent of event 
   assert.equal(await f.locator('ol li').count(), 1)
   assert.match(await f.locator('summary').innerText(), /Subagent · reviewer/)
   assert.doesNotMatch(await f.locator('main').innerHTML(), /\p{Script=Han}/u)
+  assert.deepEqual(p.errors, [])
+})
+
+test('turn duration and token usage share a stable header control across views and turns', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const button = (name: string) => f.getByRole('button', { name, exact: true })
+  const showUsage = button('Show token usage')
+  const showDuration = button('Show turn duration')
+  const tooltip = f.getByRole('tooltip')
+  const turns = f.getByLabel('Select turn')
+  await p.page.setViewportSize({ width: 266, height: 550 })
+  await p.enter(result({
+    ok: true, session: 'alpha', cursor: 'a'.repeat(32), skipped: 0, more: false, reset: true,
+    turns: [
+      { id: 't1', number: 1, status: 'completed', durationMs: 9000 },
+      { id: 't2', number: 2, status: 'completed', durationMs: 24000,
+        usage: { total: 925, input: 800, output: 125 } },
+      { id: 't3', number: 3, status: 'running', startedAt,
+        usage: { total: 126400, input: 118200, output: 8200, cached: 96500, reasoning: 5100 } },
+    ],
+    events: [event(1, { turnId: 't3' })], updatedAt: startedAt + 60000,
+  }))
+  assert.equal(await showUsage.getByLabel('Turn duration').innerText(), '1m 00s')
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  const pause = button('Pause updates')
+  const before = await pause.boundingBox()
+  const timer = await showUsage.boundingBox()
+  assert.ok(before && timer && before.x + before.width <= timer.x)
+  await showUsage.click()
+  assert.equal(await showDuration.innerText(), '126.4k')
+  assert.deepEqual(await pause.boundingBox(), before)
+  assert.deepEqual(await showDuration.boundingBox(), timer)
+  await pause.click()
+  await f.getByText('Updates paused').waitFor()
+  await tooltip.waitFor({ state: 'hidden' })
+  await showDuration.hover()
+  await p.page.clock.fastForward(500)
+  await tooltip.waitFor()
+  const details = await tooltip.innerText()
+  for (const label of ['Main thread only', 'Input', '118,200', 'Cached', '96,500', 'Output', '8,200', 'Reasoning', '5,100']) {
+    assert.ok(details.includes(label), label)
+  }
+  assert.ok(await tooltip.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    return rect.left >= 0 && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth
+  }))
+  assert.ok(await f.locator('main,header').evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth)))
+  await f.getByRole('heading', { name: 'Pulse' }).hover()
+  await tooltip.waitFor({ state: 'hidden' })
+  await button('Switch to detailed view').click()
+  await button('Issues').click()
+  await f.getByText('No events match this filter.').waitFor()
+  assert.equal(await showDuration.innerText(), '126.4k')
+  await turns.selectOption('t1')
+  assert.equal(await f.getByLabel('Turn duration').innerText(), '9s')
+  assert.equal(await showUsage.count() + await showDuration.count(), 0)
+  await turns.selectOption('t2')
+  assert.equal(await showDuration.innerText(), '925')
+  await showDuration.press('Enter')
+  assert.equal(await showUsage.getByLabel('Turn duration').innerText(), '24s')
+  await showUsage.press('Space')
+  assert.equal(await showDuration.innerText(), '925')
+  await button('Resume updates').press('Tab')
+  await p.page.clock.fastForward(500)
+  await tooltip.waitFor()
+  assert.doesNotMatch(await tooltip.innerText(), /Cached|Reasoning|118,200/)
+  await p.page.keyboard.press('Escape')
+  await tooltip.waitFor({ state: 'hidden' })
+  await p.page.keyboard.press('Tab')
+  await p.page.keyboard.press('Shift+Tab')
+  await p.page.clock.fastForward(500)
+  await tooltip.waitFor()
+
+  await p.send(input)
+  await p.send({ id: poll.id, result: snapshot('alpha', []) })
+  await p.send({ id: await p.reopen(), result: snapshot('beta', [event(1)]) })
+  await f.getByText('#beta').waitFor()
+  assert.equal(await tooltip.count(), 0)
+  assert.doesNotMatch(await f.locator('header').innerText(), /925|126\.4k/)
   assert.deepEqual(p.errors, [])
 })
 
@@ -476,7 +556,10 @@ test('a superseded open response cannot bind the next entry and teardown stops p
 test('pause freezes an in-flight delta and resumes once with its rotated cursor', async t => {
   const p = await panel(t)
   const f = p.frame
-  await p.enter(snapshot('alpha', [event(1, { status: 'running' })]))
+  await p.enter(snapshot('alpha', [event(1, { status: 'running' })], true,
+    { total: 99900, input: 90000, output: 9900 }))
+  await f.getByRole('button', { name: 'Show token usage' }).click()
+  const count = f.getByRole('button', { name: 'Show turn duration' })
   const poll = await p.next('tools/call')
   const updated = f.locator('footer').getByTitle('Last updated')
   const before = await updated.innerText()
@@ -485,13 +568,16 @@ test('pause freezes an in-flight delta and resumes once with its rotated cursor'
   const cursor = 'n'.repeat(32)
   await p.send({ id: poll.id, result: result({
     ok: true, session: 'alpha', cursor, skipped: 1, reset: false, more: true,
-    turns: [], events: [event(1, { status: 'failed' }), event(2)], updatedAt: Date.now() + 5000,
+    turns: [{ id: 't1', number: 1, status: 'running', startedAt,
+      usage: { total: 1200000, input: 1100000, output: 100000 } }],
+    events: [event(1, { status: 'failed' }), event(2)], updatedAt: Date.now() + 5000,
   }) })
   await p.quiet()
   assert.equal(await f.locator('li').count(), 1)
   assert.equal(await f.locator('li .meta span').innerText(), 'Running')
   assert.equal(await f.locator('sup').count(), 0)
   assert.equal(await updated.innerText(), before)
+  assert.equal(await count.innerText(), '99.9k')
   assert.doesNotMatch(await f.locator('footer').innerText(), /skipped/)
   await f.getByRole('button', { name: 'Resume updates' }).click()
   const next = await p.next('tools/call')
@@ -499,6 +585,7 @@ test('pause freezes an in-flight delta and resumes once with its rotated cursor'
   assert.equal(await f.locator('li').count(), 2)
   assert.equal(await f.locator('sup').innerText(), '1')
   assert.notEqual(await updated.innerText(), before)
+  assert.equal(await count.innerText(), '1.2M')
   assert.match(await f.locator('footer').innerText(), /1 entry skipped/)
   // Losing the binding must clear the screen even while paused.
   await f.getByRole('button', { name: 'Pause updates' }).click()
@@ -990,7 +1077,8 @@ test('compact timestamps use wide space and collapse on narrow screens with long
     event(54, { title: 'Plan progress · 3/5', kind: 'system', plan: { completed: 3, total: 5 },
       status: 'running', durationMs: undefined }),
   ]
-  await p.enter(snapshot('alpha', rows))
+  const usage = { total: 126400, input: 118200, output: 8200, cached: 96500, reasoning: 5100 }
+  await p.enter(snapshot('alpha', rows, true, usage))
   await f.locator('summary').getByText('Run integration tests').waitFor()
   assert.equal(await f.locator('li.tool.group').count(), 2)
   assert.equal(await f.locator('summary .offset').first().isVisible(), true)
@@ -1009,6 +1097,14 @@ test('compact timestamps use wide space and collapse on narrow screens with long
         await p.page.screenshot({ path: 'dist/compact-' + width + '-' + theme + '.png' })
       }
     }
+    await p.page.setViewportSize({ width: 340, height: 824 })
+    await f.getByRole('button', { name: 'Show token usage' }).click()
+    await f.getByRole('heading', { name: 'Pulse' }).hover()
+    await p.page.screenshot({ path: 'dist/usage.png' })
+    await f.getByRole('button', { name: 'Show turn duration' }).hover()
+    await f.getByRole('tooltip').waitFor()
+    await p.page.screenshot({ path: 'dist/usage-details.png' })
+    await f.getByRole('button', { name: 'Show turn duration' }).click()
   }
   await p.page.setViewportSize({ width: 266, height: 540 })
   assert.equal(await f.locator('summary .offset').first().isVisible(), false)

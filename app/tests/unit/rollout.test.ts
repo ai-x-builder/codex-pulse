@@ -179,6 +179,40 @@ test('bounded replay across large logs and oversized lines, with no duplicate up
   assert.equal(last.events.length, 1)
 })
 
+const count = (input: number, id = 'original') => event('token_count', id, {
+  info: { total_token_usage: { input_tokens: input, output_tokens: 5, total_tokens: input + 5, extra: privateValue } },
+})
+
+test('token baselines survive pagination and refresh, and restart on file replay', async t => {
+  const { create, pulse } = await fixture(t)
+  const file = await create(A, header() + event('task_started') + count(10) + event('unknown').repeat(509)
+    + count(20) + event('task_complete') + event('task_started', 'next') + count(45, 'next'))
+  const first = ok(await pulse.query(a))
+  assert.equal(first.more, true)
+  assert.equal(first.turns[0].usage?.total, 15)
+  const next = ok(await pulse.query(a, first.cursor))
+  assert.deepEqual(next.turns.map(t => t.usage?.total), [25, 25])
+  assert.ok(!JSON.stringify(next).includes(privateValue))
+  await appendFile(file, count(45, 'next'))
+  const repeated = ok(await pulse.query(a, next.cursor))
+  assert.deepEqual(repeated.turns, [])
+  await writeFile(file, header() + event('task_started') + count(3))
+  const reset = ok(await pulse.query(a, repeated.cursor))
+  assert.equal(reset.reset, true)
+  assert.deepEqual(reset.turns[0].usage, { total: 8, input: 3, output: 5 })
+})
+
+test('skipping a broken line invalidates usage until a new baseline is available', async t => {
+  const { create, pulse } = await fixture(t)
+  const file = await create(A, header() + event('task_started') + count(10))
+  const first = ok(await pulse.query(a))
+  assert.equal(first.turns[0].usage?.total, 15)
+  await appendFile(file, 'broken\n' + count(30) + event('task_complete') + event('task_started', 'next') + count(40, 'next'))
+  const next = ok(await pulse.query(a, first.cursor))
+  assert.equal(next.skipped, 1)
+  assert.deepEqual(next.turns.map(t => t.usage?.total), [undefined, 10])
+})
+
 test('truncation, in-place regrowth, inode replacement and session mismatch invalidate cached state', async t => {
   const { create, pulse } = await fixture(t)
   const file = await create()
@@ -239,9 +273,10 @@ test('a child rollout skips inherited parent history using its explicit ordinal 
   const file = await create(A,
     line(0, JSON.stringify({ type: 'session_meta', payload: { id: A, subagent_history_start_ordinal: 4 } }))
     + line(1, header(B)) + line(2, event('task_started', 'parent')) + line(3, event('task_failed', 'parent'))
-    + line(4, event('task_started', 'child')))
+    + line(4, event('task_started', 'child')) + line(5, count(500, 'child')))
   const result = ok(await pulse.query(a))
   assert.deepEqual(result.turns.map(t => t.status), ['running'])
+  assert.equal(result.turns[0].usage, undefined)
   assert.equal(result.events.length, 1)
   await appendFile(file, event('task_complete', 'parent'))
   assert.deepEqual(await pulse.query(a, result.cursor), { ok: false, error: 'invalid_header', retryable: false })

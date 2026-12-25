@@ -220,6 +220,120 @@ test('view data excludes secrets, code, conversation, paths, raw ids, Pulse quer
   for (const value of [secret, thread, 'API_KEY', 'open_pulse', 'get_pulse_updates']) assert.equal(wire.includes(value), false)
 })
 
+const usage = (input: number, output: number, extra = {}) => ({
+  input_tokens: input, output_tokens: output, total_tokens: input + output, ...extra,
+})
+const tokens = (tick: number, total: object, last?: object, extra = {}) =>
+  event('token_count', tick, {
+    info: { total_token_usage: total, last_token_usage: last, model_context_window: secret },
+    rate_limits: secret, ...extra,
+  })
+
+test('thread token snapshots replace turn usage without adding events or counting cached and reasoning twice', () => {
+  const first = usage(100, 20, { cached_input_tokens: 30, reasoning_output_tokens: 4, extra: secret })
+  const second = usage(150, 30, { cached_input_tokens: 50, reasoning_output_tokens: 6 })
+  const t = ingest(start(), event('token_count', 1, { info: null }), tokens(2, first, first))
+  const open = t.drain()
+  assert.deepEqual(open.turns[0].usage, { total: 120, input: 100, output: 20, cached: 30, reasoning: 4 })
+  assert.equal(open.events.length, 1)
+  assert.ok(!JSON.stringify(open).includes(secret))
+  t.ingest(tokens(3, first, first))
+  t.ingest(event('token_count', 4, { info: null }))
+  assert.deepEqual(t.drain(), { turns: [], events: [] })
+  t.ingest(tokens(5, second, usage(50, 10)))
+  const changed = t.drain()
+  assert.deepEqual(changed.turns[0].usage, { total: 180, input: 150, output: 30, cached: 50, reasoning: 6 })
+  assert.equal(open.turns[0].usage?.total, 120)
+  assert.deepEqual(changed.events, [])
+  t.ingest(event('task_complete', 6))
+  t.ingest(start('second', 7))
+  t.ingest(tokens(8, second, usage(50, 10)))
+  assert.deepEqual(t.drain().turns.map(turn => turn.usage?.total), [180, undefined])
+  t.ingest(tokens(9, usage(170, 40, { cached_input_tokens: 55, reasoning_output_tokens: 8 }), usage(20, 10)))
+  t.ingest(event('turn_aborted', 10))
+  assert.deepEqual(t.drain().turns[0].usage, { total: 30, input: 20, output: 10, cached: 5, reasoning: 2 })
+})
+
+test('only direct token_count records in the active thread and turn can update usage', () => {
+  const total = usage(20, 5)
+  const t = ingest(tokens(1, total))
+  assert.deepEqual(t.drain(), { turns: [], events: [] })
+  t.ingest(start('first', 10))
+  t.drain()
+  const unrelated = usage(999, 99)
+  const foreign = tokens(12, unrelated)
+  for (const record of [
+    { ...foreign, type: 'response_item' }, item('token_count', 12, foreign.payload),
+    { ...foreign, metadata: { inherited_user_message: true } },
+    tokens(12, unrelated, undefined, { thread_id: 'other' }),
+    tokens(12, unrelated, undefined, { turn_id: 'other' }),
+    tokens(12, unrelated, undefined, { turn_id: 'first', turnId: 'other' }),
+    tokens(9, unrelated),
+  ]) t.ingest(record)
+  assert.deepEqual(t.drain(), { turns: [], events: [] })
+  t.ingest(tokens(14, usage(30, 10), undefined, { turn_id: 'first' }))
+  assert.deepEqual(t.drain().turns[0].usage, { total: 15, input: 10, output: 5 })
+  t.ingest(event('task_complete', 15))
+  t.drain()
+  t.ingest(tokens(16, usage(35, 11)))
+  assert.deepEqual(t.drain(), { turns: [], events: [] })
+})
+
+test('missing or repeated counts, overlapping turns and hidden history never charge a later turn', () => {
+  const total = usage(20, 5)
+  for (const missing of [event('token_count', 5, { info: null }), tokens(5, total)]) {
+    const t = ingest(start(), tokens(1, total), event('task_complete', 2),
+      start('second', 4), missing, event('task_complete', 6),
+      start('third', 7), tokens(8, usage(90, 10)), event('task_complete', 9),
+      start('fourth', 10), tokens(11, usage(100, 14)))
+    assert.deepEqual(t.drain().turns.map(turn => turn.usage?.total), [25, undefined, undefined, 14])
+  }
+  const overlap = ingest(start(), tokens(1, total), start('second', 2), tokens(3, usage(90, 10)))
+  assert.equal(overlap.drain().turns[1].usage, undefined)
+  const inherited = ingest(start(), tokens(1, usage(100, 14), total), tokens(2, usage(110, 18)))
+  assert.equal(inherited.drain().turns[0].usage, undefined)
+})
+
+test('a late increase or a missing request cannot inflate a different turn', () => {
+  for (const late of [true, false]) {
+    const t = ingest(start(), tokens(1, usage(100, 0)), event('task_complete', 2),
+      start('second', 3), tokens(4, usage(150, 0), usage(50, 0)))
+    assert.deepEqual(t.drain().turns.map(turn => turn.usage?.total), [100, 50])
+    if (late) t.ingest(tokens(5, usage(160, 0), undefined, { turn_id: 'first' }))
+    t.ingest(tokens(6, usage(180, 0), late ? undefined : usage(20, 0)))
+    t.ingest(event('task_complete', 7))
+    t.ingest(start('third', 8))
+    t.ingest(tokens(9, usage(190, 0), usage(10, 0)))
+    assert.deepEqual(t.drain().turns.map(turn => turn.usage?.total), [undefined, 10])
+  }
+})
+
+test('app notifications and empty interrupted turns do not redirect the next confirmed count', () => {
+  const t = ingest(start(), tokens(1, usage(100, 0)),
+    event('turn_context', 2, { turn_id: 'notice' }, 'turn_context'),
+    event('function_call_output', 3, { name: 'agent.mcp_app_state', turn_id: 'notice' }, 'response_item'),
+    tokens(4, usage(150, 0)), event('task_complete', 5, { turn_id: 'first' }),
+    start('second', 6), event('turn_aborted', 7), start('third', 8),
+    tokens(9, usage(170, 0), usage(20, 0)))
+  assert.deepEqual(t.drain().turns.map(turn => turn.usage?.total), [150, undefined, 20])
+})
+
+test('corrupt or decreasing counters withdraw usage for the affected turn', () => {
+  const first = usage(100, 20, { cached_input_tokens: 30, reasoning_output_tokens: 4 })
+  for (const bad of [
+    usage(99, 25), usage(101, 19), usage(101, 25, { cached_input_tokens: 29 }),
+    usage(101, 25, { reasoning_output_tokens: 10 }), usage(125, 30, { total_tokens: 200 }),
+    usage(150, 30, { input_tokens: secret }), usage(150, 30, { cached_input_tokens: -1 }),
+    usage(150, 30.5), usage(Number.MAX_SAFE_INTEGER, 30), { last_token_usage: first },
+  ]) {
+    const t = ingest(start(), tokens(1, first))
+    assert.equal(t.drain().turns[0].usage?.total, 120)
+    t.ingest(tokens(2, bad))
+    t.ingest(tokens(3, usage(200, 40)))
+    assert.equal(t.drain().turns[0].usage, undefined)
+  }
+})
+
 test('real CLI shapes: task_complete.error and turn_aborted are terminal with separate outcomes', () => {
   const t = ingest(start(), event('task_complete', 1426, {
     turn_id: 'first', last_agent_message: null, error: { message: secret, codex_error_info: 'invalid_prompt' },

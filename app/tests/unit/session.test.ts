@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Pulse } from '../../src/server/session.js'
 import { SourceError, type ActivitySource } from '../../src/server/source.js'
-import type { PulseResult } from '../../src/shared/protocol.js'
+import { pulseResultSchema, type PulseResult } from '../../src/shared/protocol.js'
 
 function snapshot(result: PulseResult) {
   assert.ok(result.ok)
@@ -61,11 +61,12 @@ test('each poll rebinds host metadata and resumes only the reader that owns the 
   assert.equal(opens, 3)
 })
 
-test('only normalized fields cross the source boundary, including nested plans', async () => {
+test('only normalized fields cross the source boundary, including plans and usage', async () => {
   const key = 'private-room:A'
+  const usage = { total: 40, input: 30, cached: 20, output: 10, reasoning: 5 }
   const delta = {
     reset: true, more: false, skipped: 0, session: key, internal: key,
-    turns: [{ id: 't1', number: 1, status: 'running' as const, prompt: key }],
+    turns: [{ id: 't1', number: 1, status: 'running' as const, prompt: key, usage: { ...usage, raw: key } }],
     events: [{
       id: 'e1', turnId: 't1', at: 100, kind: 'tool' as const, status: 'completed' as const,
       title: 'Plan', plan: { completed: 1, total: 2, steps: [key] }, output: key,
@@ -75,7 +76,7 @@ test('only normalized fields cross the source boundary, including nested plans',
     bind: () => ({ key, open: () => ({ read: async () => delta }) }),
   })
   const result = snapshot(await pulse.query())
-  assert.deepEqual(result.turns, [{ id: 't1', number: 1, status: 'running' }])
+  assert.deepEqual(result.turns, [{ id: 't1', number: 1, status: 'running', usage }])
   assert.deepEqual(result.events[0].plan, { completed: 1, total: 2 })
 
   delta.events[0].plan.completed = 3
@@ -83,6 +84,22 @@ test('only normalized fields cross the source boundary, including nested plans',
   assert.deepEqual(await pulse.query(undefined, result.cursor), invalid)
   assert.deepEqual(await pulse.query(undefined, result.cursor), { ok: false, error: 'expired_cursor', retryable: true })
   assert.deepEqual(await pulse.query(), invalid)
+})
+
+test('both boundaries reject inconsistent or unsafe turn usage', async () => {
+  const turn = { id: 't1', number: 1, status: 'running' as const }
+  const usage = { total: 12, input: 10, output: 2 }
+  const delta = { reset: false, more: false, skipped: 0, turns: [{ ...turn, usage }], events: [] }
+  const pulse = new Pulse({ bind: () => ({ key: 'private-room:A', open: () => ({ read: async () => delta }) }) })
+  const valid = snapshot(await pulse.query())
+  for (const patch of [
+    { total: 13 }, { cached: 11 }, { reasoning: 3 }, { cached: -1 }, { output: 1.5, input: 10.5 },
+    { input: Number.MAX_SAFE_INTEGER, total: Number.MAX_SAFE_INTEGER + 2 },
+  ]) {
+    delta.turns[0].usage = { ...usage, ...patch }
+    assert.equal(pulseResultSchema.safeParse({ ...valid, turns: delta.turns }).success, false)
+    assert.deepEqual(await pulse.query(), { ok: false, error: 'invalid_data', retryable: false })
+  }
 })
 
 test('source failures return only public problem codes and retry flags', async () => {

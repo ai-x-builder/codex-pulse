@@ -28,7 +28,14 @@ export async function startModel(script = defaultScript) {
         item.type === 'custom_tool_call' ? { input: '' } : { arguments: '' }
       send('response.output_item.added', { output_index: 0, item: { ...item, ...empty, status: 'in_progress' } })
       send('response.output_item.done', { output_index: 0, item })
-      send('response.completed', { response: { id, status: 'completed', output: [item] } })
+      // A completes requests 1 and 2, B completes request 3. Fixed output per
+      // request keeps their totals distinct even though their input sums match.
+      const usage = script === defaultScript ? {
+        input_tokens: 1000 * sequence, input_tokens_details: { cached_tokens: 100 * sequence },
+        output_tokens: 100, output_tokens_details: { reasoning_tokens: 10 },
+        total_tokens: 1000 * sequence + 100,
+      } : undefined
+      send('response.completed', { response: { id, status: 'completed', output: [item], usage } })
       res.end()
     }
     function tool(item) {

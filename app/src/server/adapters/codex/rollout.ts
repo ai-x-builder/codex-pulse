@@ -162,6 +162,7 @@ export class Rollout implements SessionReader {
           if (!this.offset) throw new SourceError('invalid_header')
           this.skipping = true
           this.skipped++
+          this.events.invalidateUsage()
           fragments = []
         }
         if (nl < 0) {
@@ -192,6 +193,7 @@ export class Rollout implements SessionReader {
     } catch {
       if (!this.offset) throw new SourceError('invalid_header')
       this.skipped++
+      this.events.invalidateUsage()
       return
     }
     if (!this.offset) {
@@ -204,6 +206,7 @@ export class Rollout implements SessionReader {
       // A child rollout can begin with the parent's inherited history,
       // including a second session_meta. Only accept an explicit boundary.
       const boundary = record.payload.subagent_history_start_ordinal
+      if (boundary != null || record.payload.forked_from_id != null) this.events.invalidateUsage()
       if (boundary != null) {
         if (!Number.isSafeInteger(boundary) || boundary < 0) throw new SourceError('invalid_header')
         this.ownHistoryFrom = boundary

@@ -36,7 +36,35 @@ header { padding: 0 var(--pad); min-height: 46px; border-bottom: 1px solid var(-
 .mark { color: var(--green) }
 h1 { font-size: 15px; letter-spacing: -.3px; font-weight: 650 }
 .subtitle { color: var(--muted); font-size: 12px }
-header button { margin-left: auto; margin-right: -5px; width: 26px; height: 26px }
+.pause { margin-left: auto; width: 26px; height: 26px }
+.pause:last-child { margin-right: -5px }
+.turn-metric {
+  position: relative; flex: none; display: grid; place-items: center; width: 109px; height: 30px;
+  margin-right: -5px; padding-left: 8px; font-size: 14px; font-weight: 580; white-space: nowrap;
+}
+.turn-metric::before {
+  content: ''; position: absolute; left: 0; width: 1px; height: 15px; background: var(--rule);
+}
+.turn-metric button { width: 100%; height: 100%; padding: 0 5px; gap: 4px }
+.turn-metric button > :first-child { flex: 1 }
+.turn-metric button svg { color: var(--muted) }
+.token-details {
+  position: absolute; top: 100%; right: 5px; z-index: 3; width: min(255px, 100vw - 2 * var(--pad));
+  max-height: calc(100dvh - 42px); overflow: auto; white-space: normal; overflow-wrap: anywhere;
+  padding: 12px 14px 14px; background: var(--page); border: 1px solid var(--rule);
+  border-radius: 12px; box-shadow: 0 5px 22px light-dark(#13233f21, #0006); font-size: 12px; font-weight: 400;
+}
+.token-details .line { gap: 5px }
+.token-details .line > :last-child { margin-left: auto }
+.token-details b { font-weight: 550 }
+.token-details .line:first-child span, .token-details .subset { color: var(--muted); font-size: 11px }
+.token-details strong { font-size: 22px; line-height: 1.4; margin: 2px 0 7px }
+.token-mix { display: flex; border-radius: 4px; overflow: hidden; height: 6px; margin-bottom: 10px }
+.token-details .input { background: light-dark(#5485d2, #85aff3) }
+.token-details .output { background: light-dark(#a074cf, #c6a0f7) }
+.token-details .line i { width: 7px; height: 7px; border-radius: 2px }
+.token-details .line + .line { margin-top: 9px }
+.token-details .line.subset { margin: 3px 0 0 10px }
 .overview { padding: 13px var(--pad) 5px }
 .turn-select { position: relative; padding: 2px 5px; margin-left: -5px; gap: 4px; font-weight: 600 }
 select { position: absolute; inset: 0; width: 100%; opacity: 0 }
@@ -46,7 +74,6 @@ select { position: absolute; inset: 0; width: 100%; opacity: 0 }
 .phase.completed, .live b { color: var(--green) }
 .waiting, .interrupted { color: var(--amber) }
 .failed, sup.issue { color: var(--red) }
-.elapsed { margin-left: auto; font-size: 16px; font-weight: 550; letter-spacing: .2px }
 nav {
   display: flex; flex-wrap: wrap; gap: 0 clamp(8px, calc(16vw - 40px), 24px); padding: 0 var(--pad);
   border-bottom: 1px solid var(--rule); overflow-x: auto; flex: none;
@@ -134,7 +161,7 @@ footer time, .version { padding-left: 9px; border-left: 1px solid var(--rule); l
 
 /* The overview always describes the whole selected turn. */
 .overview .line:first-child { gap: 7px }
-.mode { gap: 4px; color: var(--muted); font-size: 11px; padding: 4px 5px; margin-right: -5px }
+.mode { gap: 4px; color: var(--muted); font-size: 11px; padding: 4px 5px; margin: 0 -5px 0 auto }
 .totals { display: flex; gap: 1px 12px; flex-wrap: wrap; color: var(--muted); font-size: 11.5px }
 .totals:not(:empty) { margin-top: 6px }
 .totals > span { white-space: nowrap }
@@ -144,7 +171,7 @@ footer time, .version { padding-left: 9px; border-left: 1px solid var(--rule); l
 progress::-webkit-progress-bar { background: var(--rule); border-radius: 4px }
 progress::-webkit-progress-value { background: var(--green); border-radius: 4px }
 .follow { margin-top: 6px; font-size: 11.5px; color: var(--blue); gap: 4px; padding: 3px 0 }
-@media (max-width: 345px) { .mode span { display: none } }
+@media (max-width: 305px) { .mode span { display: none } }
 
 /* The compact tree reserves a fixed gutter for state and connectors. */
 .compact { --gutter: 20px }

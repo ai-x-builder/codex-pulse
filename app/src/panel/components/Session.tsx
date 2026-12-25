@@ -1,27 +1,25 @@
 import { useCallback, useMemo, useState } from 'react'
 import { ArrowDown, ChevronDown, List, ListTree } from 'lucide-react'
+import type { Turn } from '../../shared/protocol'
 import type { Snapshot } from '../feed'
-import { statuses, turnDuration } from '../format'
+import { statuses } from '../format'
 import { filterCountsFor, project, rowsFor, type Filter } from '../projection'
 import { Timeline } from './Timeline'
 
 const filters: Record<Filter, string> = { all: 'All', plugin: 'Plugin', agent: 'Subagents', issue: 'Issues' }
 
-export function Session({ data }: { data: Snapshot }) {
-  const [selected, select] = useState('')
+export function Session({ data, turn, select }: { data: Snapshot, turn?: Turn, select: (id: string) => void }) {
   const [filter, choose] = useState<Filter>('all')
   const [detailed, setDetailed] = useState(false)
   const latest = data.turns.at(-1)
-  const turn = data.turns.find(t => t.id === selected) ?? latest
   // Hold the current turn while browsing. A new turn cannot steal focus.
   const holdLatest = useCallback((browsing: boolean) => {
     select(browsing ? latest?.id ?? '' : '')
-  }, [latest?.id])
+  }, [latest?.id, select])
   const view = useMemo(() => project(data.events.filter(e => e.turnId === turn?.id)), [data.events, turn?.id])
   const filterCounts = useMemo(() => filterCountsFor(view, detailed), [view, detailed])
   const rows = useMemo(() => rowsFor(view, filter, detailed), [view, filter, detailed])
   const { counts, plan } = view
-  const timer = turn && turnDuration(turn, data.updatedAt)
   const modeLabel = detailed ? 'Switch to compact view' : 'Switch to detailed view'
   return <>
     {turn && <div className="overview">
@@ -36,7 +34,6 @@ export function Session({ data }: { data: Snapshot }) {
           </select>
         </label>
         <span className={'phase ' + turn.status}><b/>{statuses[turn.status]}</span>
-        {timer && <time className="elapsed" aria-label="Turn duration">{timer}</time>}
         <button className="mode" onClick={() => setDetailed(value => !value)} aria-label={modeLabel} title={modeLabel}>
           {detailed ? <List size={15}/> : <ListTree size={15}/>}
           <span>{detailed ? 'Detailed' : 'Compact'}</span>
