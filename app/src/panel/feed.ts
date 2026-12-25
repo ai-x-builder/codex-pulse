@@ -1,7 +1,7 @@
 import { App } from '@modelcontextprotocol/ext-apps'
 import { z } from 'zod/v4'
 import { version } from '../../package.json'
-import { eventPhases, type Problem, type PulseResult } from '../shared/protocol'
+import { actions, eventPhases, type Problem, type PulseResult } from '../shared/protocol'
 
 export type Snapshot = Extract<PulseResult, {ok: true}>
 export type Issue = Problem | 'disconnected' | 'no_result' | 'unsupported'
@@ -14,6 +14,8 @@ export type Feed = {
 
 // Validate the host envelope too. Never render bridge errors or a text fallback.
 const status = z.enum(['running', 'completed', 'failed', 'interrupted', 'waiting', 'unknown'])
+// Only server actions declared in the shared allowlist can label compact rows.
+const action = z.enum(actions)
 const timestamp = z.int().min(0).max(8640000000000000)
 const reply: z.ZodType<PulseResult> = z.discriminatedUnion('ok', [
   z.object({
@@ -28,7 +30,13 @@ const reply: z.ZodType<PulseResult> = z.discriminatedUnion('ok', [
       id: z.string(), turnId: z.string(), at: timestamp, title: z.string(), status,
       kind: z.enum(['turn', 'tool', 'skill', 'agent', 'system']),
       phase: z.enum(eventPhases).optional(),
-      evidence: z.string().optional(), parentId: z.string().optional(), durationMs: z.number().optional(),
+      evidence: z.string().optional(), durationMs: z.number().nonnegative().optional(),
+      action: action.optional(), wrapper: z.literal(true).optional(),
+      family: z.enum(['shell', 'mcp']).optional(),
+      parentId: z.string().regex(/^e\d+$/).optional(), agentId: z.string().regex(/^a\d+$/).optional(),
+      skillName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/).optional(),
+      plan: z.object({ completed: z.int().nonnegative(), total: z.int().positive() })
+        .refine(plan => plan.completed <= plan.total).optional(),
     })),
   }),
   z.object({

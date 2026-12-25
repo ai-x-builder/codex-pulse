@@ -74,7 +74,7 @@ export async function verifyPanel({ html, call, server, a, b, verify }) {
 
     const A = await mount(a, 0)
     const B = await mount(b, 1)
-    await A.locator('li.tool').waitFor()
+    await A.locator('li.tool').getByText('Show working directory').waitFor()
     assert.equal(await B.locator('li.tool').count(), 0)
     for (const t of [a, b]) await verify(t, 'inProgress')
     for (const [i, panel, t] of [[0, A, a], [1, B, b]]) {

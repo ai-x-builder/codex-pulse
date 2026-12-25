@@ -13,6 +13,7 @@ export function elapsed(ms: number) {
 }
 
 export function duration(ms: number) {
+  if (ms === 0) return '<1 ms'
   if (ms < 1000) return ms + ' ms'
   if (ms < 60000) return Number((ms / 1000).toFixed(1)) + ' s'
   return elapsed(ms)

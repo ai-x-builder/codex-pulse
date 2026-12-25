@@ -1,4 +1,5 @@
 import { Activity, CircleAlert, Pause, Play } from 'lucide-react'
+import { version } from '../../../package.json'
 import type { Issue } from '../feed'
 import { clock } from '../format'
 import { usePulse } from '../hooks/usePulse'
@@ -48,6 +49,7 @@ export function Panel({ onDispose }: { onDispose: () => void }) {
         </span>
         {data.skipped > 0 && <span className="waiting">{data.skipped} {data.skipped === 1 ? 'entry' : 'entries'} skipped</span>}
         <span className="alias" title="Thread identifier">#{data.session.slice(0, 8)}</span>
+        <span className="version" title="Panel version">v{version}</span>
       </footer>
     </> : !issue && <div className="empty" role="status"><Activity size={20}/>Connecting to this thread…</div>}
   </main>

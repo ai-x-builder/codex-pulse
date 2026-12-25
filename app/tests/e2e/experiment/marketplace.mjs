@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import pkg from '../../../package.json' with { type: 'json' }
 import { pluginDir, pluginRoot, repoRoot } from '../../../scripts/paths.mjs'
-import { catalog } from '../../../scripts/verify.mjs'
+import { catalog, pluginFiles } from '../../../scripts/verify.mjs'
 
 const slug = 'ai-x-builder/codex-pulse'
 const url = 'https://github.com/' + slug + '.git'
@@ -43,7 +43,7 @@ export function installMarketplace(codex, env, cwd) {
   }
 
   // Use an earlier manifest to prove upgrade fetches the next Git revision.
-  const previousVersion = '0.0.9'
+  const previousVersion = '0.1.0'
   revision(JSON.stringify({ ...JSON.parse(current), version: previousVersion }))
   const registered = plugin('marketplace', 'add', slug)
   assert.equal(registered.marketplaceName, market)
@@ -60,10 +60,10 @@ export function installMarketplace(codex, env, cwd) {
   assert.ok(installed.installedPath.startsWith(env.CODEX_HOME + '/plugins/cache/'))
   const plugins = plugin('list', '--marketplace', market).installed
   assert.ok(plugins.some(p => p.pluginId === pluginId && p.enabled && p.version === pkg.version))
-  for (const file of ['plugin.json', 'mcp.json', 'dist/server.mjs', 'dist/index.html']) {
+  for (const file of pluginFiles) {
     assert.ok(readFileSync(join(installed.installedPath, file)).equals(readFileSync(join(pluginRoot, file))), file)
   }
-  console.log('✓ GitHub shorthand, install and upgrade via a temporary Git fixture')
+  console.log('✓ GitHub shorthand, install, upgrade and byte comparison of all ' + pluginFiles.length + ' plugin files')
   return () => {
     plugin('remove', pluginId)
     plugin('marketplace', 'remove', market)

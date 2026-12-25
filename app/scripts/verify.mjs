@@ -6,7 +6,8 @@ import pkg from '../package.json' with { type: 'json' }
 import { pluginDir, repoRoot } from './paths.mjs'
 
 export const catalog = '.agents/plugins/marketplace.json'
-const pluginFiles = [
+// The repository check and CLI installation test use the same file list.
+export const pluginFiles = [
   'LICENSE', 'assets/pulse.svg', 'dist/index.html', 'dist/licenses/panel.md',
   'dist/licenses/server.txt', 'dist/server.mjs', 'mcp.json', 'plugin.json',
 ]

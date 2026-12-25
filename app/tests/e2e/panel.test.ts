@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { chromium } from 'playwright'
+import { version } from '../../package.json'
 import { pluginRoot } from '../../scripts/paths.mjs'
 import type { PulseEvent, PulseResult } from '../../src/shared/protocol.js'
 
@@ -29,7 +30,8 @@ async function panel(t: TestContext, html?: string, mockClock = false) {
   const browser = await chromium.launch()
   t.after(() => browser.close())
   // Host locale should not change the panel language or its time units.
-  const page = await browser.newPage({ locale: 'de-DE', viewport: { width: 358, height: 720 } })
+  const page = await browser.newPage({ locale: 'de-DE', viewport: { width: 358, height: 720 },
+    deviceScaleFactor: process.env.PULSE_PREVIEWS === '1' ? 2 : 1 })
   if (mockClock) await page.clock.install()
   page.setDefaultTimeout(4000)
   const errors: string[] = []
@@ -93,7 +95,12 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   const row = (type: string, payload: object) => JSON.stringify({ type, payload, timestamp: Date.now() }) + '\n'
   await mkdir(path, { recursive: true })
   await writeFile(file, row('session_meta', { id: threadId }) +
+    row('response_item', { type: 'function_call_output', namespace: 'agent', name: 'mcp_app_context', output: 'secret-marker' }) +
     row('event_msg', { type: 'task_started', turn_id: 'first' }) +
+    ['mcp_app_context', 'mcp_app_sessions', 'mcp_app_state'].map(name =>
+      row('response_item', { type: 'function_call', namespace: 'agent', name, call_id: name }) +
+      row('response_item', { type: 'function_call_output', call_id: name, output: 'secret-marker' })
+    ).join('') +
     row('response_item', { type: 'function_call', name: 'exec_command', call_id: 'A', arguments: { cmd: 'git secret-marker' } }))
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [resolve(pluginRoot, 'dist/server.mjs')], env: { CODEX_HOME: home },
@@ -104,14 +111,18 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   const open = await client.callTool({ name: 'open_pulse', arguments: {}, _meta: { threadId } })
   await p.enter(open)
   await p.frame.locator('ol').getByText('Shell · git').waitFor()
+  assert.equal(await p.frame.getByTitle('Panel version').innerText(), 'v' + version)
+  assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown/i)
   assert.equal(await p.frame.locator('li').count(), 2)
   assert.equal(await p.frame.locator('.overview .phase').innerText(), 'Running')
   assert.equal(await p.frame.locator('li.turn .meta span').innerText(), 'Started')
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /secret-marker|019b1b20/)
   await appendFile(file,
+    row('response_item', { type: 'custom_tool_call_output', name: 'agent.mcp_app_sessions', call_id: 'note', output: 'secret-marker' }) +
     row('response_item', { type: 'function_call_output', call_id: 'A', output: 'Exit code: 0' }) +
     row('event_msg', { type: 'task_complete', turn_id: 'first' }) +
-    row('event_msg', { type: 'task_started', turn_id: 'second' }))
+    row('event_msg', { type: 'task_started', turn_id: 'second' }) +
+    row('response_item', { type: 'function_call_output', namespace: 'agent', name: 'mcp_app_state', output: 'secret-marker' }))
   const call = await p.next('tools/call')
   assert.equal(call.params.name, 'get_pulse_updates')
   assert.deepEqual(call.params.arguments, { cursor: (open._meta!.pulse as {cursor: string}).cursor })
@@ -120,6 +131,8 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   await p.send({ id: call.id, result })
   const turns = p.frame.getByRole('combobox', { name: 'Select turn' })
   await turns.locator('option').filter({ hasText: 'Turn 2 · Running (latest)' }).waitFor({ state: 'attached' })
+  assert.equal(await turns.locator('option').count(), 2)
+  assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown|secret-marker/i)
   assert.equal(await p.frame.locator('li').count(), 1)
   await turns.selectOption('t1')
   await p.frame.locator('ol').getByText('Turn completed').waitFor()
@@ -336,7 +349,7 @@ test('pause freezes an in-flight delta and resumes once with its rotated cursor'
 
 test('scrolling, filters, safe details, narrow dark theme, pause, hide and retry', async t => {
   const p = await panel(t)
-  const rows = Array.from({ length: 30 }, (_, i) => event(i))
+  const rows = Array.from({ length: 30 }, (_, i) => event(i, { title: 'Tool ' + i }))
   rows.push(event(30, { kind: 'skill', phase: 'skillReadRequested', title: 'review · Read requested', status: 'running' }))
   rows.push(event(31, { kind: 'agent', title: 'Subagent · reviewer', status: 'failed' }))
   await p.enter(snapshot('alpha', rows))
@@ -398,7 +411,7 @@ test('history stays still across deltas, repeated IDs and replacement snapshots'
   assert.equal(await f.locator('li').count(), 1)
   const reset = await p.next('tools/call')
   await p.send({ id: reset.id, result: snapshot('alpha', [event(1, { status: 'interrupted' })]) })
-  await f.locator('li').getByText('Interrupted').waitFor()
+  await f.locator('li').getByText('Interrupted', { exact: true }).waitFor()
   assert.doesNotMatch(await f.locator('main').innerText(), /Tool error/)
   await p.send(input)
   await p.send({ id: await p.reopen(), result: { content: [{ type: 'text', text: 'secret-marker' }] } })
@@ -453,5 +466,324 @@ test('browsing holds the turn and expanded rows until the user follows the lates
   await f.getByRole('button', { name: 'Tools' }).click()
   await arrive(4)
   assert.equal(await turns.inputValue(), 't1')
+  assert.deepEqual(p.errors, [])
+})
+
+test('compact follows the newest child across pages and returns to it from history', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const earlier = f.getByRole('button', { name: 'Show earlier events' })
+  const jump = f.getByRole('button', { name: 'Jump to latest' })
+  const agent = { kind: 'agent', agentId: 'a1', title: 'Subagent · tester' } as const
+  const skill = { kind: 'skill', skillName: 'lint', title: 'lint' } as const
+  const middle = Array.from({ length: 101 }, (_, i) => event(i + 1, { title: 'Tool ' + i }))
+  for (const [start, end, label] of [
+    [event(0, agent), event(102, { ...agent, status: 'running' }), 'Follow-up 1'],
+    [event(0, skill), event(102, { ...skill, title: 'lint failed', status: 'failed' }), 'lint failed'],
+    [event(0), event(102, { ...agent, parentId: 'e0' }), 'Subagent · tester'],
+  ] as const) {
+    const data = snapshot('alpha', [start, ...middle, end])
+    if (start.kind === 'agent') await p.enter(data)
+    else {
+      await p.page.clock.fastForward(1100)
+      await p.send({ id: (await p.next('tools/call')).id, result: data })
+    }
+    const latest = f.locator('summary strong').filter({ hasText: label })
+    const inView = () => latest.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const pane = el.closest('.scroll')!.getBoundingClientRect()
+      return rect.top >= pane.top && rect.bottom <= pane.bottom
+    })
+    await latest.waitFor()
+    assert.ok(await inView(), label)
+    await f.locator('.scroll > ol > li').last().getByRole('button').click()
+    assert.equal(await latest.count(), 0)
+    await earlier.click()
+    await f.locator('.scroll').evaluate(el => el.scrollTop = 50)
+    await jump.click()
+    await jump.waitFor({ state: 'hidden' })
+    assert.ok(await inView(), label)
+    assert.equal(await f.locator('.scroll > ol > li').count(), 100)
+  }
+  assert.deepEqual(p.errors, [])
+})
+
+test('expanded compact issues retain offset and duration across the narrow breakpoint', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const states = ['failed', 'interrupted', 'waiting', 'completed'] as const
+  await p.enter(snapshot('alpha', states.map((status, i) =>
+    event(i + 1, { status, durationMs: 4300, title: 'Task ' + i }))))
+  for (const state of states) await f.locator('summary:has(.node.' + state + ')').press('Enter')
+  for (const width of [266, 315, 316, 440]) {
+    await p.page.setViewportSize({ width, height: 720 })
+    const rows = f.locator('details[open]')
+    assert.equal(await rows.count(), states.length)
+    for (const [i, row] of (await rows.allInnerTexts()).entries()) {
+      assert.ok(row.includes('+00:0' + (i + 1)), row)
+      assert.equal(row.split('4.3 s').length, 2, width + 'px ' + row)
+    }
+    assert.ok(await f.locator('.scroll, summary').evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth)))
+  }
+  assert.deepEqual(p.errors, [])
+})
+
+test('compact actions, agent tree, issue drilldown and a stable turn overview in both views', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const rows = [
+    event(0, { kind: 'turn', phase: 'turnStart', title: 'Turn started', durationMs: undefined }),
+    event(1, { title: 'functions.exec', action: 'Run script', wrapper: true, durationMs: 449 }),
+    event(2, { title: 'Shell · ls', action: 'List files', durationMs: 418, parentId: 'e1' }),
+    event(3, { title: 'Shell · npm', action: 'Install dependencies', durationMs: 12_400 }),
+    event(16, { title: 'Shell · npm', action: 'Build project', durationMs: 2100 }),
+    event(19, { title: 'review · Instructions read', phase: 'skillReadConfirmed', kind: 'skill', skillName: 'review' }),
+    event(20, { title: 'Subagent · timeline', agentId: 'a1', kind: 'agent', durationMs: 14_200 }),
+    event(21, { title: 'Subagent · panel', agentId: 'a2', kind: 'agent', status: 'running', durationMs: undefined }),
+    event(22, { title: 'Subagent · integration', agentId: 'a3', kind: 'agent', durationMs: 28_700 }),
+    event(24, { title: 'functions.exec', action: 'Run script', wrapper: true }),
+    event(25, { title: 'Shell · npm', action: 'Run type check', status: 'failed', durationMs: 1200, parentId: 'e24' }),
+    event(27, { title: 'File edit', action: 'Edit files', durationMs: 385 }),
+    event(33, { title: 'Shell · npm', action: 'Run unit tests', durationMs: 19_200 }),
+    event(53, { title: 'Shell · npm', action: 'Run integration tests', status: 'running', durationMs: undefined }),
+    event(54, { title: 'Plan progress · 3/5', kind: 'system', plan: { completed: 3, total: 5 },
+      status: 'running', durationMs: undefined }),
+  ]
+  await p.enter(snapshot('alpha', rows))
+  await f.locator('.overview').getByText('Run integration tests').waitFor()
+  const counts = f.getByLabel('Activity counts')
+  assert.deepEqual(await counts.locator('span').allInnerTexts(), ['8 completed', '2 running', '1 failed'])
+  assert.equal(await f.getByRole('progressbar').getAttribute('max'), '5')
+  assert.equal(await f.locator('li.tool').count(), 7)
+  assert.equal(await f.locator('li.group.agent ol li').count(), 3)
+  assert.match(await f.locator('li.group.agent .branch').innerText(), /2\/3 done/)
+  assert.equal(await f.locator('ol').first().getByText('Plan progress · 3/5').count(), 0)
+  assert.doesNotMatch(await f.locator('ol').first().innerText(), /functions\.exec|Shell/)
+  const tree = f.getByRole('button', { name: /Subagents.*2\/3/ })
+  if (process.env.PULSE_PREVIEWS === '1') {
+    await mkdir('dist', { recursive: true })
+    await p.page.setViewportSize({ width: 372, height: 753 })
+    for (const theme of ['light', 'dark']) {
+      await p.send({ method: 'ui/notifications/host-context-changed', params: { theme } })
+      await f.locator('html[data-theme=' + theme + ']').waitFor()
+      await p.page.screenshot({ path: 'dist/preview-' + theme + '.png' })
+    }
+  }
+  await tree.click()
+  await f.locator('li.tool').getByText('Run type check').click()
+  await f.getByText(/Via functions.exec/).first().waitFor({ state: 'attached' })
+  const opened = f.locator('li.tool details[open]')
+  assert.match(await opened.innerText(), /Via functions.exec · Completed/)
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  const delta = snapshot('alpha', [{ ...rows[7], status: 'completed', durationMs: 40_000 }], false)
+  await p.send({ id: poll.id, result: delta })
+  await f.getByText('3/3 done').waitFor()
+  assert.equal(await f.locator('.branch').getAttribute('aria-expanded'), 'false')
+  assert.match(await opened.innerText(), /Run type check/)
+  const saved = await counts.innerText()
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.equal(await f.locator('li.tool').count(), 9)
+  assert.equal(await f.locator('summary').getByText('functions.exec').count(), 2)
+  assert.equal(await counts.innerText(), saved)
+  await f.getByRole('button', { name: 'Switch to compact view' }).click()
+  await f.getByRole('button', { name: /Issues/ }).click()
+  assert.equal(await f.locator('ol li').count(), 1)
+  assert.match(await f.locator('summary').innerText(), /Run type check/)
+  assert.equal(await counts.innerText(), saved)
+  assert.deepEqual(p.errors, [])
+})
+
+test('nested skills, follow-up intervals, history notice and narrow width', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  await p.page.setViewportSize({ width: 266, height: 550 })
+  const agent = { kind: 'agent', agentId: 'a1', title: 'Subagent · review' } as const
+  const skill = { kind: 'skill', skillName: 'lint', title: 'lint' } as const
+  await p.enter(snapshot('alpha', [
+    event(1, { ...skill, phase: 'skillSelected', status: 'unknown' }),
+    event(2, { ...skill, phase: 'skillReadConfirmed' }),
+    event(3, agent), event(4, { ...agent, status: 'failed' }),
+    event(5, { status: 'waiting', title: 'Waiting for approval', durationMs: undefined }),
+    event(6, { status: 'running', title: 'Run script', durationMs: undefined }),
+  ]))
+  await f.locator('.overview').getByText('Waiting for approval').waitFor()
+  assert.equal(await f.getByRole('progressbar').count(), 0)
+  assert.equal(await f.locator('.group.skill li').count(), 2)
+  assert.match(await f.locator('.group.agent').innerText(), /Follow-up 1/)
+  assert.ok(await f.locator('main,nav,.scroll').evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth)))
+  await p.page.clock.fastForward(1100)
+  const update = await p.next('tools/call')
+  await p.send({ id: update.id, result: result({
+    ok: true, session: 'alpha', cursor: 'alpha'.padEnd(32, '0'), reset: false, more: false,
+    turns: [{ id: 't2', number: 2, status: 'running', startedAt }],
+    events: [event(7, { turnId: 't2', action: 'Run tests' })], updatedAt: Date.now(), skipped: 0,
+  }) })
+  await f.locator('summary').getByText('Run tests').waitFor()
+  await f.getByLabel('Select turn').selectOption('t1')
+  await f.getByRole('button', { name: 'Skills' }).click()
+  await f.getByRole('button', { name: /Follow latest.*Turn 2/ }).click()
+  await f.locator('summary').getByText('Run tests').waitFor()
+  assert.deepEqual(p.errors, [])
+})
+
+test('invalid semantic labels and impossible plans never render', async t => {
+  const p = await panel(t)
+  const mixed = snapshot('alpha', [event(3, { action: 'Run tests' })])
+  await p.enter(mixed)
+  const call = await p.next('tools/call')
+  await p.send({ id: call.id, result: snapshot('alpha', [
+    event(1, { plan: { completed: 9, total: 2 }, title: 'private-marker' }),
+  ], false) })
+  await p.frame.getByText(/Unexpected response/).waitFor()
+  assert.doesNotMatch(await p.frame.locator('main').innerText(), /private-marker|Run tests/)
+  await p.send(input)
+  await p.send({ id: await p.reopen(), result: snapshot('alpha', [
+    event(1, { action: 'private-marker' as PulseEvent['action'] }),
+  ]) })
+  await p.frame.getByText(/Unexpected response/).waitFor()
+  assert.doesNotMatch(await p.frame.locator('main').innerText(), /private-marker/)
+  assert.deepEqual(p.errors, [])
+})
+
+test('successful repeats stay expandable while polling and never hide a failure or active command', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const uiCall = (n: number, patch: Partial<PulseEvent> = {}) => event(n, {
+    title: 'MCP · cua_repl · js', family: 'mcp', action: 'Computer use', durationMs: n * 19, ...patch,
+  })
+  const actions = Array.from({ length: 10 }, (_, n) => uiCall(n + 1))
+  await p.enter(snapshot('alpha', actions))
+  const run = f.getByRole('button', { name: /Computer use.*10 calls/ })
+  await run.waitFor()
+  assert.equal(await run.getAttribute('aria-expanded'), 'false')
+  assert.equal(await f.locator('li.tool').count(), 1)
+  await run.click()
+  assert.equal(await f.locator('li.tool summary').count(), 10)
+  await f.locator('li.tool summary').nth(1).click()
+  const opened = f.locator('li.tool details[open]')
+  assert.match(await opened.innerText(), /MCP · cua_repl · js/)
+  await p.page.clock.fastForward(1100)
+  const update = await p.next('tools/call')
+  await p.send({ id: update.id, result: snapshot('alpha', [
+    uiCall(11), uiCall(12, { status: 'failed' }), uiCall(13, { status: 'running', durationMs: undefined }),
+  ], false) })
+  const more = f.getByRole('button', { name: /Computer use.*11 calls/ })
+  await more.waitFor()
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+  assert.match(await opened.innerText(), /38 ms/)
+  await more.click()
+  assert.equal(await f.locator('li.tool').count(), 3)
+  assert.equal(await f.locator('summary .node.failed').count(), 1)
+  assert.equal(await f.locator('summary .node.running').count(), 1)
+  const counts = f.getByLabel('Activity counts')
+  assert.deepEqual(await counts.locator('span').allInnerTexts(), ['11 completed', '1 running', '1 failed'])
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.equal(await f.locator('li.tool').count(), 13)
+  assert.deepEqual(await counts.locator('span').allInnerTexts(), ['11 completed', '1 running', '1 failed'])
+  await f.getByRole('button', { name: /Issues/ }).click()
+  assert.equal(await f.locator('li.tool').count(), 1)
+  assert.deepEqual(p.errors, [])
+})
+
+test('compact timestamps use wide space and collapse on narrow screens with long titles', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  await p.page.setViewportSize({ width: 577, height: 903 })
+  const rows = [
+    event(0, { kind: 'turn', phase: 'turnStart', title: 'Turn started', durationMs: undefined }),
+    event(1, { title: 'Shell · ls', action: 'Inspect workspace', family: 'shell', durationMs: 418 }),
+    event(3, { title: 'Shell · npm', action: 'Install dependencies', family: 'shell', durationMs: 12_400 }),
+    event(16, { title: 'Shell · npm', action: 'Build project', family: 'shell', durationMs: 2100 }),
+    event(19, { title: 'review · Instructions read', phase: 'skillReadConfirmed', kind: 'skill', skillName: 'review' }),
+    event(20, { title: 'Subagent · timeline', agentId: 'a1', kind: 'agent', durationMs: 14_200 }),
+    event(21, { title: 'Subagent · panel', agentId: 'a2', kind: 'agent', status: 'running', durationMs: undefined }),
+    event(22, { title: 'Subagent · integration', agentId: 'a3', kind: 'agent', durationMs: 28_700 }),
+    ...Array.from({ length: 10 }, (_, i) => event(i + 23, {
+      title: 'MCP · cua_repl · js', family: 'mcp', action: 'Computer use', durationMs: 124 + i,
+    })),
+    event(33, { title: 'Shell · npm', action: 'Run type check', status: 'failed', durationMs: 1200 }),
+    event(35, { title: 'File edit', action: 'Edit files', durationMs: 385 }),
+    event(351, { at: startedAt + 35_650, title: 'File edit', action: 'Edit files', durationMs: 123 }),
+    event(36, { title: 'Shell · git', action: 'Inspect changes', durationMs: 0 }),
+    event(37, { title: 'Shell · npm', action: 'Run unit tests', durationMs: 13_100 }),
+    event(52, { title: 'Shell · npm', action: 'Run integration tests', status: 'running', durationMs: undefined }),
+    event(54, { title: 'Plan progress · 3/5', kind: 'system', plan: { completed: 3, total: 5 },
+      status: 'running', durationMs: undefined }),
+  ]
+  await p.enter(snapshot('alpha', rows))
+  await f.locator('.overview').getByText('Run integration tests').waitFor()
+  assert.equal(await f.locator('li.tool.group').count(), 2)
+  assert.equal(await f.locator('summary .offset').first().isVisible(), true)
+  assert.deepEqual(await f.locator('li.tool.group .offset').allInnerTexts(), ['+00:23', '+00:35'])
+  await f.getByText('<1 ms', { exact: true }).waitFor()
+  const fits = async () => assert.ok(await f.locator('main,nav,.scroll,.branch,summary').evaluateAll(
+    els => els.every(el => el.scrollWidth <= el.clientWidth)))
+  await fits()
+  if (process.env.PULSE_PREVIEWS === '1') {
+    await mkdir('dist', { recursive: true })
+    for (const [width, height] of [[754, 1034], [577, 903], [372, 824]]) {
+      await p.page.setViewportSize({ width, height })
+      for (const theme of ['light', 'dark']) {
+        await p.send({ method: 'ui/notifications/host-context-changed', params: { theme } })
+        await f.locator('html[data-theme=' + theme + ']').waitFor()
+        await p.page.screenshot({ path: 'dist/compact-' + width + '-' + theme + '.png' })
+      }
+    }
+  }
+  await p.page.setViewportSize({ width: 266, height: 540 })
+  assert.equal(await f.locator('summary .offset').first().isVisible(), false)
+  await fits()
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  const long = Array.from({ length: 3 }, (_, i) => event(i + 55, { title: 'MCP · documentation · locate_external_reference' }))
+  await p.send({ id: poll.id, result: snapshot('alpha', long, false) })
+  await f.getByRole('button', { name: /locate_external_reference/ }).click()
+  await fits()
+  assert.deepEqual(p.errors, [])
+})
+
+test('an edit pair folds on completion, retains evidence and separates again after a late failure', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const edit = (id: number, status: PulseEvent['status']) => event(id, {
+    title: 'File edit', action: 'Edit files', status, durationMs: status === 'running' ? undefined : id * 71,
+  })
+  const push = async (entries: PulseEvent[]) => {
+    await p.page.clock.fastForward(1100)
+    const poll = await p.next('tools/call')
+    await p.send({ id: poll.id, result: snapshot('alpha', entries, false) })
+  }
+  await p.enter(snapshot('alpha', [
+    edit(1, 'completed'), edit(2, 'running'),
+    event(3, { title: 'request_user_input_async', action: 'Request user input', status: 'unknown' }),
+  ]))
+  const group = f.getByRole('button', { name: /Edit files.*2 edits/ })
+  await f.locator('summary .node.running').waitFor()
+  assert.equal(await group.count(), 0)
+  await push([edit(2, 'completed'), edit(2, 'completed')])
+  await group.waitFor()
+  assert.equal(await group.getAttribute('aria-expanded'), 'false')
+  const overview = f.getByLabel('Activity counts')
+  assert.deepEqual(await overview.locator('span').allInnerTexts(), ['2 completed', '1 unknown'])
+  await group.click()
+  const members = f.locator('li.group.tool ol summary')
+  assert.equal(await members.count(), 2)
+  assert.deepEqual(await members.locator('.meta time').allInnerTexts(), ['71 ms', '142 ms'])
+  await members.first().click()
+  await f.getByText('File edit · Tool call', { exact: true }).first().waitFor()
+  await f.locator('summary').getByText('Request user input').click()
+  await f.getByText('The log does not confirm the outcome of this call.').waitFor()
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.equal(await f.locator('li.tool summary').count(), 3)
+  await f.getByRole('button', { name: 'Switch to compact view' }).click()
+  await group.waitFor()
+  await push([edit(2, 'failed'), event(4, { title: 'Shell · npm', action: 'Check types and run tests' })])
+  await f.locator('summary .node.failed').waitFor()
+  assert.equal(await group.count(), 0)
+  await f.locator('summary').getByText('Check types and run tests').waitFor()
+  await f.getByRole('button', { name: /Issues/ }).click()
+  assert.equal(await f.locator('li.tool').count(), 1)
+  assert.match(await f.locator('summary').innerText(), /Edit files/)
   assert.deepEqual(p.errors, [])
 })

@@ -1,4 +1,6 @@
-import type { Status } from '../../shared/protocol.js'
+import type { Action, Status } from '../../shared/protocol.js'
+import { commandKey, wrapperCommands } from './commands.js'
+import { classify, classifyCompound, parsedAction } from './semantics.js'
 
 export type Fields = Record<string, unknown>
 export const fields = (v: unknown): Fields =>
@@ -52,10 +54,15 @@ export function status(v: unknown): Status {
 export type Skill = { name: string, action: 'read' | 'script', via: string }
 export type Tool = {
   title: string
+  family?: 'shell' | 'mcp'
+  action?: Action
+  signature?: string
+  invocation?: ReturnType<typeof wrapperCommands>
   skill?: Skill
   ignore?: boolean
   execution?: 'process' | 'script' | 'wait'
   waitCell?: string
+  pollProcess?: string
 }
 
 export function skillName(v: unknown) {
@@ -87,7 +94,8 @@ function wrapper(code: unknown): Skill | undefined {
   if (match) return read({ package: match[2] }, 'tools.skills__read')
 }
 
-const programs = new Set(('cat head tail sed grep rg awk find ls git pwd cd npm npx pnpm yarn bun deno ' +
+const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd cd npm npx pnpm yarn bun deno ' +
+  'pytest jest vitest tsc ' +
   'python python3 node ruby java go cargo rustc swift swiftc xcodebuild xcrun make cmake gradle mvn ' +
   'sh bash zsh fish curl wget tar zip unzip mkdir cp mv rm chmod wc sort jq diff echo printf').split(' '))
 
@@ -97,11 +105,17 @@ function shell(command: unknown): Tool {
   const argv = Array.isArray(command) ? command : []
   const line = typeof command === 'string' ? command :
     /(?:^|\/)(?:ba|z)?sh$/.test(key(argv[0])) && /^-[a-z]*c$/.test(key(argv[1])) ? argv[2] : undefined
+  const signature = commandKey(line)
   const simple = typeof line === 'string' && line.length <= 4096
-  const parts = simple ? line.trim().split(/\s+/) : argv
+  // Ignore a literal working-directory prefix, but never infer an outcome
+  // from the first half of a pipeline or an arbitrary list of commands.
+  const text = simple ? line.trim().replace(/^cd\s+[\w./-]+\s*&&\s*/, '') : ''
+  const parts = simple ? text.split(/\s+/) : argv
   const program = key(parts[0]).split('/').pop() ?? ''
   const title = programs.has(program) ? 'Shell · ' + program : 'Shell'
-  if (simple && /[;&|<>\n`$()\\#*?]/.test(line)) return { title }
+  if (simple && /[;&|<>\n`$()\\#*?]/.test(text)) {
+    return { title, signature, action: classifyCompound(text) }
+  }
   const operand = (i: number) => key(parts[i]).replace(/^(['"])([^'"]+)\1$/, '$2')
   let index = -1
   if (program === 'cat') index = parts[1] === '--' ? 2 : 1
@@ -109,24 +123,35 @@ function shell(command: unknown): Tool {
   if (program === 'sed' && parts[1] === '-n' && /^\d+(,\d+)?p$/.test(operand(2))) index = 3
   if (index > 0 && parts.length === index + 1 && /(?:^|\/)SKILL\.md$/.test(operand(index))) {
     const name = skillName(operand(index).match(/(?:^|\/)skills\/(?:\.system\/)?([^/]+)\/SKILL\.md$/)?.[1])
-    return { title, skill: { name, action: 'read', via: program + ' SKILL.md' } }
+    return { title, signature, skill: { name, action: 'read', via: program + ' SKILL.md' } }
   }
   const file = operand(['python', 'python3', 'node', 'ruby', 'bash', 'sh', 'zsh'].includes(program) ? 1 : 0)
   const script = file.match(/(?:^|\/)skills\/(?:\.system\/)?([^/]+)\/scripts\/[\w.-]+$/)
   if (script && !file.includes('..')) {
-    return { title, skill: { name: skillName(script[1]), action: 'script', via: 'Skill scripts' } }
+    return { title, signature, skill: { name: skillName(script[1]), action: 'script', via: 'Skill scripts' } }
   }
-  return { title }
+  return { title, signature, action: classify(parts) }
 }
+
+// App notifications can be standalone named outputs with no request, call
+// ID or even turn. Identify them before selecting a turn or pairing a call.
+const hostNotices = new Set(['agent.mcp_app_context', 'agent.mcp_app_sessions', 'agent.mcp_app_state'])
+const noticeRecords = new Set([
+  'functioncall', 'functioncalloutput', 'customtoolcall', 'customtoolcalloutput', 'dynamictoolcall',
+])
 
 export function identify(p: Fields, type: string): Tool | undefined {
   const invocation = fields(p.invocation)
   const tool = key(p.name ?? p.tool ?? invocation.tool)
   const namespace = key(p.namespace)
   const name = namespace && !tool.includes('.') ? namespace + '.' + tool : tool
-  const mcp = tool.match(/^mcp__(.+)__(.+)$/)
+  const mcp = tool.match(/^mcp__(.+)__(.+)$/) ?? name.match(/^mcp__([\w-]+)\.([\w-]+)$/)
   const server = key(p.server ?? invocation.server ?? mcp?.[1])
   const method = mcp?.[2] ?? tool
+  if (!server && noticeRecords.has(type) && (p.namespace == null || p.namespace === '' || p.namespace === 'agent')
+      && hostNotices.has(name)) {
+    return { title: '', ignore: true }
+  }
   if (/(?:^|\.)(?:open_pulse|get_pulse_updates)$/.test(method)
       || [p, fields(p.output), fields(p.result)].some(v => fields(v._meta).pulse != null)) {
     return { title: '', ignore: true }
@@ -137,23 +162,42 @@ export function identify(p: Fields, type: string): Tool | undefined {
   }
   if (server || type.startsWith('mcptoolcall')) {
     const title = ['MCP', label(server), label(method)].filter(Boolean).join(' · ')
-    return { title }
+    return { title, family: 'mcp', action: server === 'cua_repl' && method === 'js' ? 'Computer use' : undefined }
   }
   if (['exec_command', 'shell', 'shell_command', 'functions.exec_command'].includes(name)
     || ['commandexecution', 'localshellcall', 'execcommandbegin', 'execcommandend'].includes(type)) {
-    return { ...shell(p.command ?? fields(p.action).command ?? args.cmd ?? args.command), execution: 'process' }
+    const summary = shell(p.command ?? fields(p.action).command ?? args.cmd ?? args.command)
+    if (type === 'commandexecution' && !summary.skill) {
+      summary.action ??= parsedAction(p.parsed_cmd ?? p.parsedCmd)
+    }
+    return { ...summary, family: 'shell', execution: 'process' }
   }
-  if (name === 'write_stdin' || name === 'functions.write_stdin') return { title: name, execution: 'process' }
-  if (type.startsWith('patchapply') || type === 'filechange' || name === 'apply_patch') return { title: 'File edit' }
+  if (name === 'write_stdin' || name === 'functions.write_stdin') {
+    const pollProcess = args.chars === '' && Number.isSafeInteger(args.session_id) ? String(args.session_id) : undefined
+    return { title: name, execution: 'process', pollProcess,
+      action: args.chars === '' ? 'Check process' : typeof args.chars === 'string' ? 'Send process input' : undefined }
+  }
+  if (type.startsWith('patchapply') || type === 'filechange' || name === 'apply_patch' || name === 'functions.apply_patch') {
+    return { title: 'File edit', action: 'Edit files' }
+  }
   if (type.startsWith('websearch') || name === 'web_search') return { title: 'Web search' }
   if (type.startsWith('toolsearch')) return { title: 'Tool search' }
   if (name === 'functions.exec' || ['exec', 'code_mode'].includes(name)) {
-    return { title: 'functions.exec', execution: 'script', skill: wrapper(p.input ?? args.code ?? p.arguments) }
+    const code = p.input ?? args.code ?? p.arguments
+    const parsed = wrapperCommands(code, line => shell(line).action)
+    const invocation = parsed?.commands.length ? parsed : undefined
+    return { title: 'functions.exec', execution: 'script', invocation, skill: wrapper(code),
+      action: invocation ? 'Run script' : parsed?.action ?? 'Run script' }
   }
   if (name === 'wait' || name === 'functions.wait') {
     const cell = key(args.cell_id)
-    return { title: name, execution: 'wait', waitCell: /^[\w-]{1,64}$/.test(cell) ? cell : undefined }
+    return { title: name, action: 'Wait for script', execution: 'wait', waitCell: /^[\w-]{1,64}$/.test(cell) ? cell : undefined }
   }
+  if (name === 'request_user_input_async' || name === 'functions.request_user_input_async')
+    return { title: name, action: 'Request user input' }
+  if (name === 'send_message_to_user_async' || name === 'functions.send_message_to_user_async')
+    return { title: name, action: 'Send progress update' }
+  if (name === 'clock.sleep') return { title: name, action: 'Wait' }
   if (name) return { title: label(name) || 'Tool call' }
 }
 
@@ -179,11 +223,14 @@ export function result(p: Fields, tool?: Tool) {
     ?? process?.[1] ?? /^Exit code: (-?\d+)\b/.exec(text)?.[1]
   const exit = typeof rawCode === 'number' ? rawCode :
     typeof rawCode === 'string' && /^-?\d+$/.test(rawCode) ? Number(rawCode) : undefined
-  const failed = rejection.test(text) || script?.[1] === 'failed'
+  const rejected = rejection.test(text) || script?.[1] === 'failed'
     || !!(p.error || result.Err || result.isError || result.is_error || fields(result.Ok).isError
-    || obj.error || obj.isError || obj.is_error) || p.success === false || obj.success === false
-    || (exit != null && exit !== 0)
-  const running = !!(script?.[2] || process?.[2]) || (isProcess && exit == null && Number.isSafeInteger(obj.session_id))
+    || obj.error || obj.isError || obj.is_error)
+  const failed = rejected || p.success === false || obj.success === false || (exit != null && exit !== 0)
+  // An exit code does not erase the session ID. A poll that names a
+  // different process must never supply the original command's outcome.
+  const session = isProcess && Number.isSafeInteger(obj.session_id) ? String(obj.session_id) : undefined
+  const running = !!(script?.[2] || process?.[2]) || (exit == null && session != null)
   // Only a recognized direct skill wrapper can attest a read with its output.
   const skill = tool?.skill?.via === 'tools.skills__read' && script?.[1] === 'completed'
     && items.length === 2 && value.type === 'input_text' ? parse(value.text) : obj
@@ -198,5 +245,13 @@ export function result(p: Fields, tool?: Tool) {
     script?.[1] === 'terminated' || observed === 'interrupted' ? 'interrupted' :
     running ? 'running' : observed !== 'unknown' ? observed :
     success || read ? 'completed' : 'unknown'
-  return { state, read, success, script: !!script, cell: script?.[2] }
+  // Only the direct, unmodified return of a single exec_command can link
+  // a process finishing after its code-mode invocation has returned.
+  const printed = tool?.invocation?.directOutput && script?.[1] === 'completed'
+    && items.length === 2 && value.type === 'input_text' ? parse(value.text) : {}
+  const processId = process?.[2] ?? session ??
+    (Number.isSafeInteger(printed.session_id) && printed.exit_code == null ? String(printed.session_id) : undefined)
+  const processResult = isProcess && !rejected && (obj.session_id == null || session != null)
+    && (exit != null || (state === 'running' && processId != null))
+  return { state, read, success, script: !!script, cell: script?.[2], processId, processResult }
 }

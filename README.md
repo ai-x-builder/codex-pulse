@@ -29,14 +29,17 @@ After either install, open a local conversation and choose **New tab → Open �
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/preview-dark.webp">
-  <img src="docs/images/preview-light.webp" alt="Sample timeline showing two subagents, a failed command, and a running command" width="320">
+  <img src="docs/images/preview-light.webp" alt="Compact timeline with plan progress, three subagents, a failed type check, and running integration tests" width="340">
 </picture>
 
-Pulse loads the thread's history and checks for updates about once a second while visible.
+Pulse loads the thread's history and checks for updates about once a second while visible. The overview shows the current activity, elapsed time, and counts for the whole turn. A plan bar appears only when the log reports steps and their status.
 
-- Select **Issues** to find failed, interrupted, or waiting steps. Expand a row for timing and status details.
-- Use the **Turn** dropdown to review earlier turns. Choose **(latest)** and **All** to follow current activity again.
-- Scroll up to hold your place, even when a new turn starts. **Jump to latest** returns to the newest event in the selected turn. Choose **(latest)** in the dropdown to follow new turns again.
+- **Compact** labels common actions such as **Inspect workspace** and **Check types and run tests**. Two consecutive successful file edits collapse into **Edit files · 2 edits**. Other repeated actions group after three successful calls. Expand any group for individual timings or use **Detailed** for the full sequence.
+- **Unknown** means that the log does not establish the outcome. Pulse filters out Codex app notifications and keeps genuine unconfirmed calls visible. Failed, waiting, interrupted, running, and unconfirmed tool calls stay separate.
+- In **Compact**, wider panels show the offset from the start of the turn on the left and the duration on the right. On narrow panels, expand a row for both times and the underlying tool.
+- Expand **Subagents** to see separate timers and follow-up runs. The group counts each agent once, using its latest run. A skill's **Instructions read** label confirms only the read.
+- Select **Issues** to see failed, interrupted, and waiting events, even inside collapsed groups. Switching views or filtering leaves the overview counts unchanged.
+- Scroll up or use **Turn** to review history. **Jump to latest** moves to the newest event in the selected turn. **Follow latest** switches to the current turn and clears the filter.
 - Pause updates or close the panel at any time. Reopen it to catch up.
 
 Pulse reads local logs and shows event summaries. It stops if it cannot verify the thread. Remote, cloud, and archived sessions are unsupported.
@@ -64,6 +67,7 @@ To uninstall, close the panel and run `codex plugin remove codex-pulse@pulse-loc
 - If **Pulse is missing**, check `codex plugin list --marketplace pulse-local`. If Pulse is enabled, let running tasks finish before restarting the desktop app.
 - If **the server fails to start**, check `codex mcp list`. The `pulse` server should run Node.js with a path ending in `dist/server.mjs`.
 - If **the timeline is empty**, select **(latest)** and **All**, then resume updates. If Codex reports a thread ID error, reopen Pulse in that local conversation.
+- If **the previous UI is still visible** after an update, check the footer once Pulse connects. Version 0.1.0 has no version label. If the label is missing or differs from the installed version, let active tasks finish before restarting the desktop app.
 
 </details>
 

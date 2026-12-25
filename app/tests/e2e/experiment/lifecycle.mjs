@@ -1,7 +1,7 @@
 // Inject synthetic failure and interruption in a separate disposable host.
 // The observer still only receives open_pulse / get_pulse_updates calls.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tsImport } from 'tsx/esm/api'
 import { runExperiment, waitFor } from './host.mjs'
@@ -10,6 +10,7 @@ const script = [
   { type: 'function_call', namespace: 'skills', name: 'read', arguments: '{"package":"probe"}' },
   { type: 'custom_tool_call', name: 'exec', input: 'text(await tools.skills__read({package:"probe"}))' },
   { type: 'custom_tool_call', name: 'exec', input: 'text({error:"synthetic-private-data"})' },
+  { type: 'custom_tool_call', name: 'exec', input: 'text(await tools.exec_command({cmd:"ls synthetic-private-missing",login:false}))' },
   { type: 'custom_tool_call', name: 'fixture_unavailable', input: 'synthetic-private-request' },
   { type: 'function_call', namespace: 'collaboration', name: 'spawn_agent',
     arguments: '{"task_name":"tester","message":"synthetic-private-child"}' },
@@ -22,7 +23,14 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   writeFileSync(path, '---\nname: probe\ndescription: Synthetic fixture\n---\nsynthetic-private-body\n')
   const { thread } = await call('thread/start', { cwd, sandbox: 'read-only', approvalPolicy: 'never' })
   const threadId = thread.id
-  assert.ok(thread.path.startsWith(home + '/sessions/'))
+  assert.ok(thread.cwd === cwd && thread.path.startsWith(home + '/sessions/'))
+  // Only seed the disposable fixture thread. The desktop can provide app
+  // notifications as standalone outputs before the first turn exists.
+  const notices = ['mcp_app_context', 'mcp_app_sessions', 'mcp_app_state']
+  await call('thread/inject_items', { threadId, items: notices.map((name, index) => ({
+    type: 'function_call_output', namespace: 'agent', name,
+    ...(index === 1 ? { call_id: 'fixture-notice' } : {}), output: 'synthetic-private-notice',
+  })) })
   const text = { type: 'text', text: 'synthetic-private-input' }
   await call('turn/start', { threadId, input: [text, { type: 'skill', name: 'probe', path }] })
   await waitFor('parent and child streams', () => model.held.length === 2)
@@ -47,6 +55,12 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
     return pulse
   }
   const first = await query()
+  const outputs = readFileSync(thread.path, 'utf8').trim().split('\n').map(line => JSON.parse(line).payload)
+    .filter(p => p.type === 'function_call_output' && p.namespace === 'agent')
+  assert.ok(notices.every(name => outputs.some(p => p.name === name)), 'Missing host notification fixtures')
+  assert.ok(!first.events.some(e => e.title.startsWith('agent.mcp_app_')), 'Host notice leaked into the timeline')
+  assert.equal(first.turns.length, 1, 'An output-only notice created a phantom turn')
+  console.log('✓ Standalone host outputs with and without call IDs add no rows or turns')
   const skills = first.events.filter(e => e.kind === 'skill')
   assert.equal(skills.length, 3)
   assert.equal(skills.filter(e => e.phase === 'skillSelected' && e.title === 'probe · Selected by user').length, 1)
@@ -54,9 +68,14 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   const agents = first.events.filter(e => e.kind === 'agent')
   assert.equal(agents.length, 1)
   assert.equal(agents[0].status, 'running')
-  assert.deepEqual(first.events.filter(e => e.kind === 'tool').map(e => [e.title, e.status]), [
-    ['functions.exec', 'completed'], ['fixture_unavailable', 'failed'],
+  const tools = first.events.filter(e => e.kind === 'tool')
+  assert.deepEqual(tools.map(e => [e.title, e.status]), [
+    ['functions.exec', 'completed'], ['functions.exec', 'completed'], ['Shell · ls', 'failed'], ['fixture_unavailable', 'failed'],
   ])
+  assert.equal(tools[1].wrapper, true)
+  assert.equal(tools[2].action, 'List files')
+  assert.equal(tools[2].parentId, tools[1].id)
+  console.log('✓ Code-mode wrapper and failed inner command have distinct status and a verified link')
   // Multi-agent v2 rejects direct App Server inputs to child threads. Check
   // the parser separately on this synthetic child's isolated rollout only.
   const { Rollout } = await tsImport('../../../src/server/rollout.ts', import.meta.url)
@@ -82,6 +101,8 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   cursor = followup.cursor
   const nextAgent = followup.events.find(e => e.kind === 'agent')
   assert.equal(nextAgent?.status, 'running')
+  assert.ok(agents[0].agentId)
+  assert.equal(nextAgent.agentId, agents[0].agentId)
   assert.notEqual(nextAgent.id, agents[0].id)
   assert.equal(nextAgent.durationMs, undefined)
   model.held.slice(2).find(s => s.child).complete()

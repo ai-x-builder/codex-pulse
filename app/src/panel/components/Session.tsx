@@ -1,35 +1,29 @@
 import { useCallback, useMemo, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
-import type { PulseEvent } from '../../shared/protocol'
+import { ArrowDown, ChevronDown, List, ListTree } from 'lucide-react'
 import type { Snapshot } from '../feed'
 import { statuses, turnDuration } from '../format'
+import { headline, project, rowsFor, type Filter } from '../projection'
 import { Timeline } from './Timeline'
 
 const filters = { all: 'All', skill: 'Skills', tool: 'Tools', agent: 'Subagents', issue: 'Issues' }
-type Filter = keyof typeof filters
-
-function isProblem(event: PulseEvent) {
-  return ['failed', 'interrupted', 'waiting'].includes(event.status)
-}
 
 export function Session({ data }: { data: Snapshot }) {
   const [selected, select] = useState('')
   const [filter, choose] = useState<Filter>('all')
+  const [detailed, setDetailed] = useState(false)
   const latest = data.turns.at(-1)
   const turn = data.turns.find(t => t.id === selected) ?? latest
-  // Hold the current turn as soon as the reader scrolls up. Once a newer turn
-  // arrives, only the turn selector can switch back to following it.
+  // Hold the current turn while browsing. A new turn cannot steal focus.
   const holdLatest = useCallback((browsing: boolean) => {
     select(browsing ? latest?.id ?? '' : '')
   }, [latest?.id])
-  const events = useMemo(() => data.events.filter(e => e.turnId === turn?.id), [data.events, turn?.id])
-  const shown = useMemo(() => filter === 'all' ? events : events.filter(e =>
-    filter === 'issue' ? isProblem(e) : e.kind === filter), [events, filter])
-  const issues = useMemo(() => events.filter(isProblem).length, [events])
-  const active = turn && ['running', 'waiting'].includes(turn.status)
-    ? events.findLast(e => e.kind !== 'turn' && ['running', 'waiting'].includes(e.status)) : undefined
-  const recent = active ?? events.at(-1)
+  const view = useMemo(() => project(data.events.filter(e => e.turnId === turn?.id)), [data.events, turn?.id])
+  const rows = useMemo(() => rowsFor(view, filter, detailed), [view, filter, detailed])
+  const { counts, issues, plan } = view
+  const active = turn && ['running', 'waiting'].includes(turn.status) ? view.active : undefined
+  const recent = active ?? view.latest
   const timer = turn && turnDuration(turn, data.updatedAt)
+  const modeLabel = detailed ? 'Switch to compact view' : 'Switch to detailed view'
   return <>
     {turn && <div className="overview">
       <div className="line">
@@ -44,11 +38,27 @@ export function Session({ data }: { data: Snapshot }) {
         </label>
         <span className={'phase ' + turn.status}><b/>{statuses[turn.status]}</span>
         {timer && <time className="elapsed" aria-label="Turn duration">{timer}</time>}
+        <button className="mode" onClick={() => setDetailed(value => !value)} aria-label={modeLabel} title={modeLabel}>
+          {detailed ? <List size={15}/> : <ListTree size={15}/>}
+          <span>{detailed ? 'Detailed' : 'Compact'}</span>
+        </button>
       </div>
-      {recent && <div className="line recent">
-        <span>{active ? 'Current' : 'Latest'}</span>
-        <span className="clip" title={recent.title}>{recent.title}</span>
+      {recent && <div className={'line recent' + (active ? ' focused ' + active.status : '')}>
+        <span>{active?.status === 'waiting' ? 'Waiting' : active ? 'Current' : 'Latest'}</span>
+        <span className="clip" title={headline(recent)}>{headline(recent)}</span>
       </div>}
+      <div className="totals" aria-label="Activity counts">
+        {Object.entries(counts).map(([state, count]) => count > 0 &&
+          <span key={state} className={state}>{count} {state}</span>)}
+      </div>
+      {plan && <div className="plan line">
+        <span>Plan</span>
+        <progress aria-label="Plan progress" value={plan.completed} max={plan.total}/>
+        <span>{plan.completed} / {plan.total}</span>
+      </div>}
+      {turn !== latest && latest && <button className="follow" onClick={() => { select(''); choose('all') }}>
+        <ArrowDown size={13}/>Follow latest · Turn {latest.number} · {statuses[latest.status]}
+      </button>}
     </div>}
     <nav aria-label="Filter events">
       {(Object.keys(filters) as Filter[]).map(key => <button key={key}
@@ -57,7 +67,7 @@ export function Session({ data }: { data: Snapshot }) {
         {key === 'issue' && issues > 0 && <sup>{issues}</sup>}
       </button>)}
     </nav>
-    <Timeline key={turn?.id + filter} start={turn?.startedAt} events={shown}
+    <Timeline key={turn?.id + filter} start={turn?.startedAt} rows={rows} detailed={detailed} now={data.updatedAt}
       onBrowse={turn === latest ? holdLatest : undefined}
       empty={data.more ? 'Replaying history…' : filter !== 'all' ? 'No events match this filter.' : 'Waiting for the first event…'}/>
   </>

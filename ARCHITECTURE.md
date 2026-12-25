@@ -52,10 +52,24 @@ The reader expects an append-only log. It checks file identity, size, change tim
 
 ## Event semantics
 
+- The [classifier](app/src/server/timeline/semantics.ts) maps recognized programs and subcommands to a fixed set of English actions. A shell sequence can receive a shared inspection label when all segments are recognized, or when the host supplies only supported structured command descriptions. Shell operands stay on the server. Unknown code-mode calls display **Run script** in Compact.
+- Pulse filters the exact agent notifications for app context, sessions and state on both calls and named outputs, including outputs that have no request or call ID. A context record alone does not create a visible turn. Hidden requests keep their call IDs within that context so anonymous replies stay hidden. A notification can interrupt an outstanding command without changing the context for the next request. Other tools, including similarly named MCP tools, keep their normal outcome handling. Missing outcome evidence stays visible as **Unknown**.
+- Known package scripts, workspace options and a small set of complete build sequences have fixed labels. Custom npm script names never leave the server. For a directly recognized script such as a patch request, the script status describes only the wrapper. A separate file change needs independent evidence.
+- [Command matching](app/src/server/timeline/commands.ts) uses explicit parent call IDs when available. Current Codex can assign different IDs to a script and the commands it launches. Acorn parses bounded, straight-line wrappers without evaluation. A command can match a single open wrapper in its turn by an exact literal command digest and the host's unified execution record. Ambiguous matches stay separate. A command that ends after the script returns additionally needs its process ID. Digests, process IDs, and host call IDs never leave the reducer.
 - A turn ends on an explicit completion, failure, or interruption record. Silence leaves its state unchanged. Waits, plan counts, and durations require supporting records.
-- A process or script that yields control stays active until a terminal record arrives. A matching code-mode wait can continue a script within its turn. The host's execution header determines script status independently of the data the script prints. Unrecognized output alone leaves the outcome unknown.
+- A process or script that yields control stays active until a terminal record arrives. A matching code-mode wait can continue a script within its turn. Empty stdin polls with matching process evidence update the existing command. Rejected polls remain separate failures. The host's execution header determines script status independently of the data the script prints. Unrecognized output alone leaves the outcome unknown.
 - The [skill parser](app/src/server/timeline/evidence.ts) recognizes direct reads, simple wrappers, and some `SKILL.md` commands. The optional `phase` field distinguishes selection, a read request, a confirmed read, and a related script. Only an explicit skill result establishes its outcome.
 - Subagent activity requires an explicit association in the parent log. After an agent finishes, a `followup_task` call and a matching interaction in the same turn start a separate interval. Sending a message alone cannot restart the timer. Pulse never follows child threads automatically or sums parallel durations. When a rollout declares an inherited history boundary, the reader skips records before it.
+
+### Panel views and counts
+
+The [panel projection](app/src/panel/projection.ts) works on a single turn after merging updates by event ID. Compact folds a completed wrapper into its verified commands, retaining the wrapper in the expanded evidence. A failed command keeps its own outcome. Detailed shows the separate underlying rows. Logs without sufficient linkage can still show both calls.
+
+Activity counts cover individual operations, including separate agent runs. They exclude redundant wrappers, turn markers, plan updates and skill selection. A recorded skill read counts as a read operation. The Issues filter also includes explicit turn failures and interruptions. A waiting action takes priority over other active work in the summary. The optional plan bar uses only structured step counts and never exposes step text.
+
+Compact groups consecutive successful file edits in pairs or longer runs. Other repeated tools require three consecutive successes. It also groups otherwise generic script and shell entries under **Scripts & commands**. Groups contain up to 50 entries, each with its own result and duration. Grouping changes only presentation. It does not establish a parent relationship, add up durations, or change the counts. A different kind of activity or any unresolved or unsuccessful result breaks the run, even when filtered out. Widths of 440 CSS pixels and above show relative times alongside durations.
+
+Subagent rows attach to an earlier parent only with an explicit connection. Other agents share a turn-level group. Its denominator counts distinct agent aliases and its numerator counts those whose latest run completed. A named skill group collects related evidence without inferring that the skill executed successfully. Compact orders branches by their newest event before paginating. **Jump to latest** expands the path to that event, preserving the other groups' expansion state.
 
 ## Development workflow
 
@@ -75,17 +89,28 @@ The full check runs type checking, the build, unit tests, integration tests, and
 | `npm run dev` | Rebuild when source, plugin assets, or build settings change. |
 | `npm run build` | Bundle the panel with Vite and the server with esbuild. |
 | `npm test` | Check log handling, privacy, thread binding, and event interpretation. |
-| `npm run test:integration` | Exercise MCP over stdio, concurrent threads, and turn lifecycles. |
-| `npm run test:repository` | Check the marketplace manifest, installation, upgrade, and removal using the Codex CLI. |
+| `npm run test:integration` | Exercise stdio MCP, concurrent threads, lifecycle events, output-only notifications, and two file edits inside a disposable workspace. |
+| `npm run test:repository` | Check both marketplace catalogs, then verify installation, upgrade, installed files, and removal with the Codex CLI. |
 | `npm run test:e2e` | Exercise the panel, SDK bridge, and marketplace plugin with default and custom Codex homes. |
 
 ### What the tests establish
 
 The [two-thread experiment](app/tests/e2e/app-server.mjs) keeps two real App Server turns running in one directory. It alternates A → B → A → B, supplies only the App Server routing ID, and uses a [stdio probe](app/tests/e2e/experiment/probe.mjs) to check the metadata that reaches MCP. It verifies that observation leaves turn IDs, messages, and log sizes unchanged.
 
-The [marketplace experiment](app/tests/e2e/experiment/marketplace.mjs) runs the documented GitHub commands. A temporary Git configuration maps the GitHub URL to two test revisions of the plugin, so the CLI can exercise installation and upgrade without contacting GitHub. This checks the current build independently of the published branch.
+The [marketplace experiment](app/tests/e2e/experiment/marketplace.mjs) runs the documented GitHub commands. A temporary Git configuration maps the GitHub URL to two test revisions of the plugin, so the CLI can exercise installation and upgrade without contacting GitHub. After upgrading, it compares every installed plugin file in the [distribution file list](app/scripts/verify.mjs) byte for byte with the current build. It then checks that removing the plugin and marketplace clears the test installation.
 
-The [browser experiment](app/tests/e2e/experiment/panel.mjs) uses the bundled UI with a test host and scripted model responses. It reuses one iframe for another active thread and delivers a stale notification to check the new binding. Desktop acceptance still requires opening and pinning Pulse, switching between active conversations, and closing and reopening the tab in Codex.
+The [browser experiment](app/tests/e2e/experiment/panel.mjs) uses the bundled UI with a test host and scripted model responses. It reuses one iframe for another active thread and delivers a stale notification to check the new binding.
+
+To capture the sample panel with synthetic data, run `PULSE_PREVIEWS=1 node --import tsx --test --test-name-pattern='compact timestamps' tests/e2e/panel.test.ts` inside `app/` after building. The PNG files go to `app/dist/`.
+
+### Desktop acceptance
+
+After [installing Pulse from GitHub](README.md#quick-start), check these interactions in the Codex desktop app.
+
+1. Open and pin Pulse in a local conversation. Verify that history loads and the connected panel's footer shows the installed version.
+2. Switch between **Compact** and **Detailed**. Check that activity counts stay the same and **Issues** shows failed, interrupted and waiting actions.
+3. Expand **Subagents** and check the individual timers. Verify that reading a skill is distinct from executing it.
+4. Switch between two active local conversations. Confirm that each has its own label and timeline. Close and reopen Pulse and check that updates resume without a new message or turn.
 
 ## Distribution
 
