@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import type { Kind, PulseEvent } from '../../shared/protocol'
 import { clock, duration, elapsed, statuses } from '../format'
-import { headline, type Entry, type Row } from '../projection'
+import { headline, latestEntry, type Entry, type Row } from '../projection'
 
 const kinds: Record<Kind, string> = {
   skill: 'Skill', plugin: 'Plugin', tool: 'Tool', agent: 'Subagent', turn: 'Turn', system: 'System',
@@ -75,6 +75,14 @@ const TimelineEvent = memo(function TimelineEvent({ entry, badge, detailed, star
   </details>
 })
 
+function GroupTime({ row, start }: { row: Row, start?: number }) {
+  const { at } = latestEntry(row).item
+  const stamp = clock.format(at)
+  return <span className="group-when" title={'Latest event · ' + stamp}>
+    Latest <time>{start != null && at >= start ? '+' + elapsed(at - start) : stamp}</time>
+  </span>
+}
+
 interface BranchProps {
   row: Row
   start?: number
@@ -97,10 +105,8 @@ function Branch({ row, ...props }: BranchProps) {
     {group && GroupIcon
       ? <button className="branch" aria-expanded={expanded} onClick={onToggle}>
           <span className="node"><GroupIcon size={15}/></span>
-          <time className="offset" title={clock.format(item.at)}>
-            {start != null && item.at >= start ? '+' + elapsed(item.at - start) : clock.format(item.at)}
-          </time>
           <EventTitle name={group.label} badge={row.badge}/>
+          <GroupTime row={row} start={start}/>
           <span className={'group-count' + (group.issue ? ' attention' : '')}>{group.detail}</span>
           {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>

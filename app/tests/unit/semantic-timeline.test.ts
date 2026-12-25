@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Timeline } from '../../src/server/timeline/index.js'
 import { identify } from '../../src/server/timeline/evidence.js'
-import { headline, project, rowsFor } from '../../src/panel/projection.js'
+import { headline, latestEntry, project, rowsFor } from '../../src/panel/projection.js'
 import type { PulseEvent } from '../../src/shared/protocol.js'
 
 const secret = 'private-marker-XYZ'
@@ -442,6 +442,7 @@ test('agent intervals retain separate identities, explicit ancestry and issue vi
   assert.equal(rows[0].group?.detail, '1/3 done · 1 failed')
   assert.equal(rows[0].children?.[2].entry.interval, 2)
   assert.equal(rows[0].children?.[2].children?.[0].id, 'e4')
+  assert.equal(latestEntry(rows[0]).item.at, 4)
   assert.equal(rows[1].children?.[0].id, 'e6')
   assert.deepEqual(rowsFor(view, 'issue', false).map(row => row.id), ['e4'])
   assert.equal(rowsFor(view, 'all', true).length, 6)
@@ -457,8 +458,9 @@ test('the newest descendant stays last even in a large subagent group with tied 
     event(113, { kind: 'agent', agentId: 'a113', parentId: 'e1', status: 'failed', at: 112 }),
   ])
   for (const filter of ['agent', 'all'] as const) {
-    const group = rowsFor(view, filter, false).at(-1)
-    assert.equal(group?.children?.at(-1)?.children?.at(-1)?.id, 'e113')
+    const group = rowsFor(view, filter, false).at(-1)!
+    assert.equal(group.children?.at(-1)?.children?.at(-1)?.id, 'e113')
+    assert.equal(latestEntry(group).item.id, 'e113')
   }
   assert.equal(rowsFor(view, 'issue', false)[0].id, 'e113')
 })

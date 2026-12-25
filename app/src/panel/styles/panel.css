@@ -209,6 +209,7 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 }
 .branch strong { font-size: 13px; color: var(--ink) }
 .branch:hover { background: var(--hover) }
+.group-when { display: none }
 .agent > .branch .node { color: var(--blue) }
 .skill > .branch .node { color: var(--purple) }
 .compact li > ol { margin-left: 20px; padding: 0 }
@@ -222,7 +223,10 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 @media (min-width: 440px) {
   .compact .offset { display: inline }
   .compact summary { grid-template-columns: var(--gutter) 59px minmax(0, 1fr) 13px }
-  .compact .branch { grid-template-columns: var(--gutter) 59px minmax(0, 1fr) auto 13px }
+  .compact .branch { grid-template-columns: var(--gutter) minmax(0, 1fr) auto auto 13px }
+  .compact .group-when { display: inline-flex; align-items: center; gap: 5px; margin-right: 5px; white-space: nowrap }
+  .compact .group-when time { color: color-mix(in srgb, var(--ink) 68%, var(--muted)); font-weight: 510 }
+  .compact .skill > .branch .group-count { min-width: 58px; text-align: right }
   .compact .detail { padding-left: calc(var(--pad) + 95px) }
   .toggle-children { margin-left: calc(var(--pad) + 92px) }
   .compact .meta { font-size: 12px }

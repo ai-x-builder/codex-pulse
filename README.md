@@ -36,7 +36,7 @@ Pulse loads the thread's history and checks for updates about once a second whil
 
 - **Compact** labels common actions such as **Inspect workspace** and **Check types and run tests**. Two consecutive successful file edits collapse into **Edit files · 2 edits**. Other repeated actions group after three successful calls. Expand any group for individual timings or use **Detailed** for the full sequence.
 - **Unknown** means that the log does not establish the outcome. Pulse filters out Codex app notifications and keeps genuine unconfirmed calls visible. Failed, waiting, interrupted, running, and unconfirmed tool calls stay separate.
-- In **Compact**, wider panels show the offset from the start of the turn on the left and the duration on the right. On narrow panels, expand a row for both times and the underlying tool.
+- In **Compact**, wider panels show each event's offset from the start of the turn on the left and its duration on the right. Group headers show **Latest** beside the count, using the time of the newest event in the group, even when collapsed. On narrow panels, expand an event for both times and the underlying tool.
 - In **Compact**, hover over a row, focus it with Tab, or expand it to see its arrow and any `<1 ms` duration on a completed event. Group arrows stay visible.
 - **All** shows the full timeline, including tool calls.
 - Numbers beside **Plugin**, **Subagents**, and **Issues** count matching events in the selected turn before grouping. Follow-up runs count separately. Zero counts are hidden.

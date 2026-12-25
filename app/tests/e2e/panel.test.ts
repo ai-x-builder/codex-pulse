@@ -848,6 +848,41 @@ test('compact reveals short successful timings and row arrows on hover, focus an
   assert.deepEqual(p.errors, [])
 })
 
+test('compact group times follow the newest event even when a nested update arrives while collapsed', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  await p.page.setViewportSize({ width: 440, height: 720 })
+  const skill = { kind: 'skill', skillName: 'review', title: 'review · Instructions read' } as const
+  const agent = { kind: 'agent', title: 'Subagent · reviewer' } as const
+  await p.enter(snapshot('alpha', [
+    event(1, { ...agent, agentId: 'a1' }), event(2, skill),
+    event(3, { ...agent, agentId: 'a2' }), event(4, skill),
+  ]))
+  const groups = f.locator('.branch')
+  const agents = f.locator('.group.agent > .branch')
+  await agents.waitFor()
+  assert.deepEqual(await groups.locator('.group-when time').allInnerTexts(), ['+00:03', '+00:04'])
+  assert.equal(await groups.locator('.offset').count(), 0)
+  await agents.click()
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  await p.send({ id: poll.id, result: snapshot('alpha', [
+    event(5, { ...agent, agentId: 'a3', parentId: 'e1', status: 'running', durationMs: undefined }),
+  ], false) })
+  await f.getByRole('button', { name: /Subagents.*Latest\s*\+00:05.*2\/3 done/ }).waitFor()
+  assert.equal(await agents.getAttribute('aria-expanded'), 'false')
+  assert.deepEqual(await groups.locator('.group-when time').allInnerTexts(), ['+00:04', '+00:05'])
+  await agents.click()
+  assert.deepEqual(await f.locator('.group.agent summary .offset').allInnerTexts(), ['+00:03', '+00:01', '+00:05'])
+  assert.equal(await agents.locator('.group-when').isVisible(), true)
+  await p.page.setViewportSize({ width: 439, height: 720 })
+  assert.equal(await agents.locator('.group-when').isVisible(), false)
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.equal(await f.locator('.group-when').count(), 0)
+  assert.deepEqual(await f.locator('summary > time').allInnerTexts(), ['+00:01', '+00:02', '+00:03', '+00:04', '+00:05'])
+  assert.deepEqual(p.errors, [])
+})
+
 test('compact timestamps use wide space and collapse on narrow screens with long titles', async t => {
   const p = await panel(t, undefined, true)
   const f = p.frame
@@ -877,7 +912,7 @@ test('compact timestamps use wide space and collapse on narrow screens with long
   await f.locator('summary').getByText('Run integration tests').waitFor()
   assert.equal(await f.locator('li.tool.group').count(), 2)
   assert.equal(await f.locator('summary .offset').first().isVisible(), true)
-  assert.deepEqual(await f.locator('li.tool.group .offset').allInnerTexts(), ['+00:23', '+00:35'])
+  assert.deepEqual(await f.locator('li.tool.group .group-when time').allInnerTexts(), ['+00:32', '+00:35'])
   assert.equal(await f.getByText('<1 ms', { exact: true }).evaluate(el => getComputedStyle(el).opacity), '0')
   const fits = async () => assert.ok(await f.locator('main,nav,.scroll,.branch,summary').evaluateAll(
     els => els.every(el => el.scrollWidth <= el.clientWidth)))

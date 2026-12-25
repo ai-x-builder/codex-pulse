@@ -164,6 +164,12 @@ function group(rows: Row[], kind: 'agent' | 'skill', label: string): Row {
   }
 }
 
+// Group timestamps and branch ordering both follow the newest descendant.
+export function latestEntry(row: Row): Entry {
+  const child = row.children?.at(-1)
+  return child ? latestEntry(child) : row.entry
+}
+
 export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
   const entries = detailed ? view.entries : view.compact
   const rows: Row[] = []
@@ -207,8 +213,7 @@ export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
   // The last page is sliced by root row. Order each branch by its newest
   // member so following the tail also reaches a late, deeply nested event.
   const position = new Map(entries.map((entry, index) => [entry, index]))
-  const last = (row: Row): number => row.children?.length ? last(row.children.at(-1)!) : position.get(row.entry)!
-  const byLatest = (a: Row, b: Row) => last(a) - last(b)
+  const byLatest = (a: Row, b: Row) => position.get(latestEntry(a))! - position.get(latestEntry(b))!
   if (agents.length > 1) roots.push(group(agents.sort(byLatest), 'agent', 'Subagents'))
   else roots.push(...agents)
   for (const [name, members] of skills) {
