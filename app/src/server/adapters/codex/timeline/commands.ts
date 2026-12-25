@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { parse, type AnyNode as Node } from 'acorn'
-import type { Action } from '../../shared/protocol.js'
+import type { Action } from '../../../../shared/protocol.js'
 
 // The only thing retained for matching is a digest of an exact literal command.
 // This stays inside the reducer and is never included in the view.

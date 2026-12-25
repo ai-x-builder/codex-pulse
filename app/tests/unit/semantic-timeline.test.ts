@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Timeline } from '../../src/server/timeline/index.js'
-import { identify } from '../../src/server/timeline/evidence.js'
+import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
+import { identify } from '../../src/server/adapters/codex/timeline/evidence.js'
 import { filterCountsFor, headline, latestEntry, project, rowsFor } from '../../src/panel/projection.js'
 import type { PulseEvent } from '../../src/shared/protocol.js'
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Timeline } from '../../src/server/timeline/index.js'
+import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
 
 const thread = '01900000-0000-0000-0000-000000000001'
 const base = Date.parse('2026-01-01T00:00:00.000Z')

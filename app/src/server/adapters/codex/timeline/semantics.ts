@@ -1,4 +1,4 @@
-import type { Action } from '../../shared/protocol.js'
+import type { Action } from '../../../../shared/protocol.js'
 
 // Match literal program/subcommand pairs. Never format an argument as a label.
 const scripts = new Map<string, Action>([

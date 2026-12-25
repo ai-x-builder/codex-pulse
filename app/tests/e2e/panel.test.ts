@@ -351,6 +351,33 @@ test('log status, retries and skipped entries use English throughout replay', as
   assert.deepEqual(p.errors, [])
 })
 
+test('invalid data stops polling until reopened while temporary read failures retry', async t => {
+  const p = await panel(t, undefined, true)
+  const stopped = p.frame.getByRole('status').filter({ hasText: /timeline data is invalid/ })
+  async function expectStopped() {
+    await stopped.waitFor()
+    assert.doesNotMatch(await p.frame.locator('main').innerText(), /Retrying|Shell|alpha/)
+    await p.page.clock.fastForward(30_000)
+    await p.quiet(50)
+  }
+
+  await p.enter(result({ ok: false, error: 'invalid_data', retryable: false }))
+  await expectStopped()
+  await p.send(input)
+  await p.send({ id: await p.reopen(), result: result({ ok: false, error: 'unavailable', retryable: true }) })
+  await p.frame.getByText(/temporarily unavailable.*Retrying automatically/).waitFor()
+  await p.page.clock.fastForward(1100)
+  await p.send({ id: await p.reopen(), result: snapshot('alpha', [event(1)]) })
+  await p.frame.locator('ol').getByText('Shell · git').waitFor()
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  assert.equal(poll.params.name, 'get_pulse_updates')
+  // Even a contradictory retry flag must not restart a rejected batch.
+  await p.send({ id: poll.id, result: result({ ok: false, error: 'invalid_data', retryable: true }) })
+  await expectStopped()
+  assert.deepEqual(p.errors, [])
+})
+
 test('one poll at a time, stale results ignored, missing context clears and blocks', async t => {
   const p = await panel(t)
   const body = p.frame.locator('main')

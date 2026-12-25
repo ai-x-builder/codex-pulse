@@ -1,6 +1,5 @@
-// Shared wire format. The only IDs in view data are local aliases.
-export type Status = 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting' | 'unknown'
-export type Kind = 'turn' | 'tool' | 'skill' | 'plugin' | 'agent' | 'system'
+import { z } from 'zod/v4'
+
 // These labels are the only operation names inferred from command arguments.
 export const actions = [
   'List files', 'Show working directory', 'Read file', 'Search code', 'Find files',
@@ -22,50 +21,72 @@ export type Action = typeof actions[number]
 export const eventPhases = [
   'turnStart', 'pluginSelected', 'skillSelected', 'skillReadRequested', 'skillReadConfirmed', 'skillScript', 'mcpRequested',
 ] as const
-export interface PulseEvent {
-  id: string
-  turnId: string
-  at: number // Unix ms
-  kind: Kind
-  status: Status
-  title: string
-  phase?: typeof eventPhases[number]
-  durationMs?: number
-  evidence?: string
-  action?: Action
-  family?: 'shell' | 'mcp'
-  mcpMethodId?: string // Turn-local alias for a linked server and method, independent of plugin attribution.
-  wrapper?: true
-  agentId?: string
-  skillName?: string
-  pluginName?: string
-  observation?: true // A skill read or MCP request counted only at the parent operation.
-  plan?: { completed: number, total: number }
-  parentId?: string
+
+// Shared wire format. The only IDs in view data are local aliases.
+const status = z.enum(['running', 'completed', 'failed', 'interrupted', 'waiting', 'unknown'])
+const timestamp = z.int().min(0).max(8640000000000000)
+const turn = z.object({
+  id: z.string(), number: z.int(), status, startedAt: timestamp.optional(),
+  endedAt: timestamp.optional(), durationMs: z.number().optional(),
+})
+const event = z.object({
+  id: z.string(), turnId: z.string(), at: timestamp, title: z.string(), status,
+  kind: z.enum(['turn', 'tool', 'skill', 'plugin', 'agent', 'system']),
+  phase: z.enum(eventPhases).optional(),
+  evidence: z.string().optional(), durationMs: z.number().nonnegative().optional(),
+  action: z.enum(actions).optional(), wrapper: z.literal(true).optional(),
+  observation: z.literal(true).optional(), // Counted at the parent operation.
+  family: z.enum(['shell', 'mcp']).optional(),
+  // Turn-local alias for a server and method, independent of plugin attribution.
+  mcpMethodId: z.string().regex(/^m[1-9]\d*$/).optional(),
+  parentId: z.string().regex(/^e\d+$/).optional(), agentId: z.string().regex(/^a\d+$/).optional(),
+  skillName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/).optional(),
+  pluginName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._-]{0,47}$/).optional(),
+  plan: z.object({ completed: z.int().nonnegative(), total: z.int().positive() })
+    .refine(plan => plan.completed <= plan.total).optional(),
+}).refine(e => {
+  if (e.mcpMethodId && (e.kind !== 'tool' || e.family !== 'mcp' || !e.parentId)) return false
+  if (e.phase === 'mcpRequested') return e.observation && e.parentId && e.kind === 'tool' &&
+    e.family === 'mcp' && e.status === 'unknown' && !e.wrapper && !e.action
+  return !e.observation || (e.kind === 'skill' && !!e.parentId &&
+    (e.phase === 'skillReadRequested' || e.phase === 'skillReadConfirmed'))
+})
+  .refine(e => e.kind === 'plugin' ? e.phase === 'pluginSelected' && !!e.pluginName : e.phase !== 'pluginSelected')
+export type Status = z.infer<typeof status>
+export type Turn = z.infer<typeof turn>
+export type PulseEvent = z.infer<typeof event>
+export type Kind = PulseEvent['kind']
+
+// Strip unknown fields at the adapter boundary, including inside rows and plans.
+// The panel validates the same delta again as part of the host response.
+export const timelineDeltaSchema = z.object({
+  reset: z.boolean(), // Discard previous rows before merging by ID.
+  more: z.boolean(), // Immediately fetch the next batch.
+  turns: z.array(turn),
+  events: z.array(event),
+  skipped: z.int().nonnegative(), // Cumulative malformed / oversized record count.
+})
+export type TimelineDelta = z.infer<typeof timelineDeltaSchema>
+
+const problem = z.enum([
+  'missing_context', 'conflicting_context', 'invalid_context', 'wrong_session',
+  'expired_cursor', 'not_found', 'pending', 'ambiguous', 'unsafe_path', 'invalid_header',
+  'invalid_data', 'permission', 'unavailable',
+])
+export type Problem = z.infer<typeof problem>
+
+export function isRetryable(error: Problem) {
+  return ['expired_cursor', 'pending', 'not_found', 'unavailable'].includes(error)
 }
-export interface Turn {
-  id: string
-  number: number
-  status: Status
-  startedAt?: number
-  endedAt?: number
-  durationMs?: number
-}
-export type Problem = 'missing_context' | 'conflicting_context' | 'invalid_context' | 'wrong_session'
-  | 'expired_cursor' | 'not_found' | 'pending' | 'ambiguous' | 'unsafe_path'
-  | 'invalid_header' | 'permission' | 'unavailable'
-export type PulseResult = {
-  ok: true
-  session: string // opaque short alias
-  cursor: string
-  reset: boolean // discard previous rows before merging by id
-  more: boolean // immediately fetch next batch
-  turns: Turn[]
-  events: PulseEvent[]
-  updatedAt: number
-  skipped: number // cumulative malformed / oversized record count
-} | {
-  ok: false
-  error: Problem
-  retryable: boolean
-}
+
+export const cursorSchema = z.string().regex(/^[a-zA-Z0-9_-]{32}$/)
+export const pulseResultSchema = z.discriminatedUnion('ok', [
+  timelineDeltaSchema.extend({
+    ok: z.literal(true),
+    session: z.string().regex(/^[a-z0-9]{1,16}$/i), // Opaque short alias.
+    cursor: cursorSchema,
+    updatedAt: timestamp,
+  }),
+  z.object({ ok: z.literal(false), retryable: z.boolean(), error: problem }),
+])
+export type PulseResult = z.infer<typeof pulseResultSchema>

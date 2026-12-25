@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Timeline } from '../../src/server/timeline/index.js'
-import { shellReads } from '../../src/server/timeline/skill-reads.js'
+import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
+import { shellReads } from '../../src/server/adapters/codex/timeline/skill-reads.js'
 
 const first = '/private-marker/plugins/alpha/skills/check/SKILL.md'
 const second = 'plugins/beta/skills/read/SKILL.md'

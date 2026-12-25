@@ -5,7 +5,7 @@ Pulse is a read-only MCP app for local Codex threads on macOS. See [README.md](R
 ## Where to edit
 
 - Work in `app/src/server/` for MCP tools, session binding, and log processing. Edit `app/src/panel/` for the React UI. Keep user-facing text and documentation in English.
-- When changing the wire format, update `app/src/shared/protocol.ts`, the runtime validator in `app/src/panel/feed.ts`, and the corresponding tests together.
+- When changing the wire format, update the shared schemas in `app/src/shared/protocol.ts` and the corresponding tests together. Check validation and error handling in `app/src/server/session.ts` and `app/src/panel/feed.ts`.
 - Edit source files and run the build to regenerate `plugins/codex-pulse/dist/`. Include changed bundles and license notices with the source so users can install without npm.
 - Distribute Pulse through the GitHub marketplace at `ai-x-builder/codex-pulse`. The catalog in `.agents/plugins/marketplace.json` names both the marketplace and plugin `pulse` and resolves the plugin relative to the repository root.
 - For a version bump, update `app/package.json`, `app/package-lock.json`, and `plugins/codex-pulse/plugin.json` together.

@@ -2,6 +2,7 @@ import type { TestContext } from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { codexSource } from '../../src/server/adapters/codex/index.js'
 import { Pulse } from '../../src/server/session.js'
 
 export const A = '01912345-1111-7777-8800-123456789001'
@@ -24,5 +25,5 @@ export async function fixture(t: TestContext) {
     await writeFile(path, content)
     return path
   }
-  return { home, root, pulse: new Pulse(home), create }
+  return { home, root, pulse: new Pulse(codexSource(home)), create }
 }

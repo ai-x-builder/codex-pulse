@@ -81,7 +81,7 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   console.log('✓ Code-mode wrapper and failed inner command have distinct status and a verified link')
   // Multi-agent v2 rejects direct App Server inputs to child threads. Check
   // the parser separately on this synthetic child's isolated rollout only.
-  const { Rollout } = await tsImport('../../../src/server/rollout.ts', import.meta.url)
+  const { Rollout } = await tsImport('../../../src/server/adapters/codex/rollout.ts', import.meta.url)
   const childView = await new Rollout(home, child.agentThreadId).read()
   assert.deepEqual(childView.turns.map(t => t.status), ['running'])
   assert.ok(!childView.events.some(e => ['skill', 'tool', 'agent'].includes(e.kind)))

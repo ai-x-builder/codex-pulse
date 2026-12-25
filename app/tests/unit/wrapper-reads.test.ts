@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commandKey, wrapperCommands } from '../../src/server/timeline/commands.js'
+import { commandKey, wrapperCommands } from '../../src/server/adapters/codex/timeline/commands.js'
 
 const parse = (code: string) => wrapperCommands(code, () => undefined)
 const read = 'await tools.skills__read({package:"sample:lint"})'

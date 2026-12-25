@@ -1,4 +1,4 @@
-import type { Action, Status } from '../../shared/protocol.js'
+import type { Action, Status } from '../../../../shared/protocol.js'
 import { commandKey, wrapperCommands } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
 import { parsedReads, shellReads, type Read } from './skill-reads.js'

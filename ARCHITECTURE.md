@@ -2,6 +2,15 @@
 
 Pulse runs as a local [MCP app](https://developers.openai.com/plugins/build/chatgpt-ui). A React panel communicates with Codex through the MCP Apps SDK. Codex launches a Node.js server over stdio. The server reads one thread's session log on demand. It needs no open port, database, or global hooks.
 
+## Adapter boundary
+
+Codex is the only supported host. The [server entrypoint](app/src/server/index.ts) selects the [Codex adapter](app/src/server/adapters/codex/index.ts) at startup. The [panel entrypoint](app/src/panel/main.tsx) supplies [Codex messages](app/src/panel/adapters/codex.ts) to the React view. Tool arguments cannot select a source, session or file.
+
+- The [MCP layer](app/src/server/mcp.ts) registers the panel and both tools. It owns the strict argument schemas, app-only visibility and read-only annotations. The adapter supplies the host's entrypoint metadata and resource URI.
+- The [session layer](app/src/server/session.ts) calls [`ActivitySource.bind`](app/src/server/source.ts) on every request. The returned binding pairs a private session key with a factory for a fresh reader. A refresh checks that key against the cursor owner before resuming the existing reader. Only the session layer issues cursors and public session aliases.
+- Each reader converts host records into a [`TimelineDelta`](app/src/shared/protocol.ts) with normalized turns and events, replay flags and a skipped-record count. The adapter verifies ownership, constructs summaries from allowlisted values and maps source errors to public problem codes.
+- The session layer validates each delta and strips unknown fields from the batch, turns, events and nested plans before issuing a cursor. The [panel](app/src/panel/feed.ts) reuses the same schema to validate the host response before merging changes. Both sides derive their TypeScript types from these schemas.
+
 ## Request flow
 
 ```mermaid
@@ -23,10 +32,10 @@ sequenceDiagram
     end
 ```
 
-1. The [server](app/src/server/index.ts) registers `open_pulse` as a [thread entrypoint](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#thread-entrypoint) with the panel resource `ui://codex-pulse/timeline.html`. Codex opens an instance in the current conversation.
-2. The [session handler](app/src/server/session.ts) validates `params._meta.threadId` or the compatibility field `thread_id` on every request. Missing, malformed, or conflicting IDs stop the read. These fields and the log format depend on the host version.
-3. The [reader](app/src/server/rollout.ts) locates a unique `sessions/YYYY/MM/DD/rollout-*-<threadId>.jsonl` across date directories. It checks the first `session_meta` record's `payload.id` and rejects ambiguous matches, links, and nonregular files.
-4. The [timeline](app/src/server/timeline/index.ts) checks thread ownership on both the event envelope and the nested item before grouping activity by turn and call ID. The [panel](app/src/panel/feed.ts) merges changes by row ID, replaces its data on `reset`, and requests the next batch when `more` is true.
+1. Codex opens `open_pulse` as a [thread entrypoint](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#thread-entrypoint) with the panel resource `ui://codex-pulse/timeline.html` in the current conversation.
+2. The [Codex adapter](app/src/server/adapters/codex/index.ts) validates `params._meta.threadId` or the compatibility field `thread_id` on every request. Missing, malformed, or conflicting IDs stop the read. These fields and the log format depend on the host version.
+3. The [reader](app/src/server/adapters/codex/rollout.ts) locates a unique `sessions/YYYY/MM/DD/rollout-*-<threadId>.jsonl` across date directories. It checks the first `session_meta` record's `payload.id` and rejects ambiguous matches, links, and nonregular files.
+4. The [timeline](app/src/server/adapters/codex/timeline/index.ts) checks thread ownership on both the event envelope and the nested item before grouping activity by turn and call ID. The [panel](app/src/panel/feed.ts) merges changes by row ID, replaces its data on `reset`, and requests the next batch when `more` is true.
 
 Host entrypoint results and cancellations carry no request ID. The panel accepts them only for its first entry. When a new input arrives in the same panel, it clears the previous timeline, ignores anonymous notifications and calls `open_pulse({})` through the host. It waits for any outstanding call to settle and discards replies from earlier bindings.
 
@@ -44,6 +53,7 @@ The server uses `CODEX_HOME` when available. Some hosts omit it for plugin proce
 | --- | --- |
 | Long history | Read 64 KiB chunks in batches of roughly 1 MiB or 512 lines. Close the file after each request. |
 | Partial or corrupt data | Wait for a newline before decoding UTF-8. Skip and count malformed body lines and lines over 4 MiB. Stop on an invalid header. |
+| Invalid adapter output | If a batch fails the shared timeline schema, return `invalid_data` without a new cursor. The panel clears the timeline and stops polling until reopened. |
 | File changes | Recheck the cached location when its directory changes or after a minute. Replay on detected replacement or truncation. |
 | Live updates | Poll serially about once a second while visible and at least 12 seconds apart while hidden. Back off from 1 to 16 seconds on recoverable errors. Stop polling on teardown. |
 | Paused updates | Stop scheduling polls. Keep a validated in-flight update and its new cursor for resume. A binding failure still clears the screen immediately. |
@@ -52,16 +62,16 @@ The reader expects an append-only log. It checks file identity, size, change tim
 
 ## Event semantics
 
-- The [classifier](app/src/server/timeline/semantics.ts) maps recognized programs and subcommands to a fixed set of English actions. A shell sequence can receive a shared inspection label when all segments are recognized, or when the host supplies only supported structured command descriptions. Shell operands stay on the server. Unknown code-mode calls display **Run script** in Compact.
+- The [classifier](app/src/server/adapters/codex/timeline/semantics.ts) maps recognized programs and subcommands to a fixed set of English actions. A shell sequence can receive a shared inspection label when all segments are recognized, or when the host supplies only supported structured command descriptions. Shell operands stay on the server. Unknown code-mode calls display **Run script** in Compact.
 - Pulse filters the exact agent notifications for app context, sessions and state on both calls and named outputs, including outputs that have no request or call ID. A context record alone does not create a visible turn. Hidden requests keep their call IDs within that context so anonymous replies stay hidden. A notification can interrupt an outstanding command without changing the context for the next request. Other tools, including similarly named MCP tools, keep their normal outcome handling. Missing outcome evidence stays visible as **Unknown**.
 - Known package scripts, workspace options and a small set of complete build sequences have fixed labels. Custom npm script names never leave the server. For a directly recognized script such as a patch request, the script status describes only the wrapper. A separate file change needs independent evidence.
-- [Command matching](app/src/server/timeline/commands.ts) uses explicit parent call IDs when available. Current Codex can assign different IDs to a script and the commands it launches. Acorn parses bounded, straight-line wrappers without evaluation. A command can match a single open wrapper in its turn by an exact literal command digest and the host's unified execution record. Ambiguous matches stay separate. A command that ends after the script returns additionally needs its process ID. Digests, process IDs, and host call IDs never leave the reducer.
+- [Command matching](app/src/server/adapters/codex/timeline/commands.ts) uses explicit parent call IDs when available. Current Codex can assign different IDs to a script and the commands it launches. Acorn parses bounded, straight-line wrappers without evaluation. A command can match a single open wrapper in its turn by an exact literal command digest and the host's unified execution record. Ambiguous matches stay separate. A command that ends after the script returns additionally needs its process ID. Digests, process IDs, and host call IDs never leave the reducer.
 - A turn ends on an explicit completion, failure, or interruption record. Silence leaves its state unchanged. Waits, plan counts, and durations require supporting records.
 - A process or script that yields control stays active until a terminal record arrives. A matching code-mode wait can continue a script within its turn. Empty stdin polls with matching process evidence update the existing command. Rejected polls remain separate failures. The host's execution header determines script status independently of the data the script prints. Unrecognized output alone leaves the outcome unknown.
-- The [skill parser](app/src/server/timeline/skill-reads.ts) recognizes literal `SKILL.md` operands of supported readers, including quoted paths and multi-file commands. A successful multi-file read or an all-success `&&` chain can confirm individual reads. A command that reads multiple files keeps its own outcome and links each named skill as an `observation`. Only an explicit skill result establishes execution.
+- The [skill parser](app/src/server/adapters/codex/timeline/skill-reads.ts) recognizes literal `SKILL.md` operands of supported readers, including quoted paths and multi-file commands. A successful multi-file read or an all-success `&&` chain can confirm individual reads. A command that reads multiple files keeps its own outcome and links each named skill as an `observation`. Only an explicit skill result establishes execution.
 - When another command uses a pipe, glob or redirection, Pulse can still recognize independent reads separated by newlines or semicolons. A single unquoted brace list can specify up to 16 literal paths. These reads, structured descriptions without the original command and reads in command lists are requests only. The parser skips ambiguous boundaries, control flow and here documents. It never expands a glob or runs a command.
-- The [script parser](app/src/server/timeline/commands.ts) supports direct calls, static `Promise.all` batches, simple maps and `for…of` loops over literal strings. It validates the full wrapper before reporting requests, with a limit of 16 tool calls per script. The script can also describe up to 16 file reads in shell commands. Mixed scripts keep their own result. A partial skill response or a successful batch cannot confirm individual reads or MCP outcomes. A linked MCP request uses the `mcpRequested` phase and stays unconfirmed.
-- The [identifier parser](app/src/server/timeline/identifiers.ts) retains short plugin and skill names separately. Pulse recognizes structured `plugin://` mentions in user input, qualified skill names, plugin cache and repository skill paths, MCP plugin IDs, and connector names in the `codex_apps` namespace. It never scans chat text for mentions or treats an arbitrary server name as a plugin. A **Script** label on an MCP request describes the wrapper's status. The actual tool can have a separate result.
+- The [script parser](app/src/server/adapters/codex/timeline/commands.ts) supports direct calls, static `Promise.all` batches, simple maps and `for…of` loops over literal strings. It validates the full wrapper before reporting requests, with a limit of 16 tool calls per script. The script can also describe up to 16 file reads in shell commands. Mixed scripts keep their own result. A partial skill response or a successful batch cannot confirm individual reads or MCP outcomes. A linked MCP request uses the `mcpRequested` phase and stays unconfirmed.
+- The [identifier parser](app/src/server/adapters/codex/timeline/identifiers.ts) retains short plugin and skill names separately. Pulse recognizes structured `plugin://` mentions in user input, qualified skill names, plugin cache and repository skill paths, MCP plugin IDs, and connector names in the `codex_apps` namespace. It never scans chat text for mentions or treats an arbitrary server name as a plugin. A **Script** label on an MCP request describes the wrapper's status. The actual tool can have a separate result.
 - Subagent activity requires an explicit association in the parent log. After an agent finishes, a `followup_task` call and a matching interaction in the same turn start a separate interval. Sending a message alone cannot restart the timer. Pulse never follows child threads automatically or sums parallel durations. When a rollout declares an inherited history boundary, the reader skips records before it.
 
 ### Panel views and counts
@@ -101,6 +111,8 @@ The full check runs type checking, the build, unit tests, integration tests, and
 | `npm run test:e2e` | Exercise the panel, SDK bridge, and marketplace plugin with default and custom Codex homes. |
 
 ### What the tests establish
+
+The [session tests](app/tests/unit/session.test.ts) use an in-memory source to exercise independent panel readers, revoked bindings and cursor ownership without Codex files or UUIDs. The [rollout tests](app/tests/unit/rollout.test.ts) exercise the Codex adapter with synthetic log files.
 
 The [two-thread experiment](app/tests/e2e/app-server.mjs) keeps two real App Server turns running in one directory. It alternates A → B → A → B, supplies only the App Server routing ID, and uses a [stdio probe](app/tests/e2e/experiment/probe.mjs) to check the metadata that reaches MCP. It verifies that observation leaves turn IDs, messages, and log sizes unchanged.
 

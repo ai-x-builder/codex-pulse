@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { appendFile, chmod, link, readFile, readdir, rename, symlink, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PulseResult } from '../../src/shared/protocol.js'
+import { codexSource } from '../../src/server/adapters/codex/index.js'
 import { Pulse } from '../../src/server/session.js'
 import { A, B, a, b, header, event, fixture, privateValue } from '../fixtures/rollout.js'
 
@@ -15,7 +16,7 @@ test('context required on every call, even with a valid cursor; no lookup fallba
   const { create, pulse } = await fixture(t)
   await create()
   await create(B)
-  for (const meta of [undefined, {}, { 'openai/session': A }, { sessionId: B }]) {
+  for (const meta of [undefined, {}, { 'openai/session': A }, { sessionId: B }, { session_id: A }, { conversationId: A }]) {
     assert.deepEqual(await pulse.query(meta), { ok: false, error: 'missing_context', retryable: false })
   }
   for (const threadId of ['..', '/' + A, A + '\n', '../' + A, A + '.jsonl', '', null, [], 42]) {
@@ -31,7 +32,7 @@ test('context required on every call, even with a valid cursor; no lookup fallba
   assert.equal(first.session, second.session)
   assert.notEqual(first.cursor, second.cursor)
   assert.deepEqual(await pulse.query(a, first.cursor), { ok: false, error: 'expired_cursor', retryable: true })
-  assert.deepEqual(await new Pulse('/unreachable').query(a, second.cursor), {
+  assert.deepEqual(await new Pulse(codexSource('/unreachable')).query(a, second.cursor), {
     ok: false, error: 'expired_cursor', retryable: true,
   })
 })
@@ -61,8 +62,10 @@ test('same directory, independent A and B snapshots, reopens and single-use curs
 
 test('wait for header and final newline, match exact suffix and verify session_meta', async t => {
   const { create, pulse } = await fixture(t)
+  const missing = { ok: false, error: 'not_found', retryable: true }
+  assert.deepEqual(await pulse.query(a), missing)
   await create(B)
-  assert.deepEqual(await pulse.query(a), { ok: false, error: 'not_found', retryable: true })
+  assert.deepEqual(await pulse.query(a), missing)
   const file = await create(A, header().trim())
   assert.deepEqual(await pulse.query(a), { ok: false, error: 'pending', retryable: true })
   await appendFile(file, '\n')
@@ -101,6 +104,19 @@ test('file links, swapped ancestors and linked sessions root never escape the st
   await symlink(root + '-old', root)
   assert.deepEqual(await pulse.query(a), blocked)
 })
+
+for (const code of ['ENOTDIR', 'ELOOP']) {
+  test(`refresh stops on ${code} when an ancestor of a cached rollout changes`, async t => {
+    const { home, root, create, pulse } = await fixture(t)
+    await create()
+    const { cursor } = ok(await pulse.query(a))
+    const year = join(root, '2019')
+    await rename(year, join(home, 'moved'))
+    if (code === 'ENOTDIR') await writeFile(year, '')
+    else await symlink(year, year)
+    assert.deepEqual(await pulse.query(a, cursor), { ok: false, error: 'unsafe_path', retryable: false })
+  })
+}
 
 test('permission errors stay distinct from an absent rollout', { skip: process.getuid?.() === 0 }, async t => {
   const { create, pulse } = await fixture(t)

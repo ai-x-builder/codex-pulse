@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Timeline } from '../../src/server/timeline/index.js'
+import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
 
 const parent = 'parent'
 function call(id: string, name: string, at: number, turn = 'one', namespace = 'collaboration') {

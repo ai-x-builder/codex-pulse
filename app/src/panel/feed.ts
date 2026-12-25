@@ -1,7 +1,6 @@
 import { App } from '@modelcontextprotocol/ext-apps'
-import { z } from 'zod/v4'
 import { version } from '../../package.json'
-import { actions, eventPhases, type Problem, type PulseResult } from '../shared/protocol'
+import { isRetryable, pulseResultSchema, type Problem, type PulseResult } from '../shared/protocol'
 
 export type Snapshot = Extract<PulseResult, {ok: true}>
 export type Issue = Problem | 'disconnected' | 'no_result' | 'unsupported'
@@ -11,50 +10,6 @@ export type Feed = {
   issue?: Issue
   retrying?: boolean
 }
-
-// Validate the host envelope too. Never render bridge errors or a text fallback.
-const status = z.enum(['running', 'completed', 'failed', 'interrupted', 'waiting', 'unknown'])
-// Only server actions declared in the shared allowlist can label compact rows.
-const action = z.enum(actions)
-const timestamp = z.int().min(0).max(8640000000000000)
-const reply: z.ZodType<PulseResult> = z.discriminatedUnion('ok', [
-  z.object({
-    ok: z.literal(true), session: z.string().regex(/^[a-z0-9]{1,16}$/i),
-    cursor: z.string().regex(/^[a-zA-Z0-9_-]{32}$/),
-    reset: z.boolean(), more: z.boolean(), updatedAt: timestamp, skipped: z.int().nonnegative(),
-    turns: z.array(z.object({
-      id: z.string(), number: z.int(), status, startedAt: timestamp.optional(),
-      endedAt: timestamp.optional(), durationMs: z.number().optional(),
-    })),
-    events: z.array(z.object({
-      id: z.string(), turnId: z.string(), at: timestamp, title: z.string(), status,
-      kind: z.enum(['turn', 'tool', 'skill', 'plugin', 'agent', 'system']),
-      phase: z.enum(eventPhases).optional(),
-      evidence: z.string().optional(), durationMs: z.number().nonnegative().optional(),
-      action: action.optional(), wrapper: z.literal(true).optional(), observation: z.literal(true).optional(),
-      family: z.enum(['shell', 'mcp']).optional(),
-      mcpMethodId: z.string().regex(/^m[1-9]\d*$/).optional(),
-      parentId: z.string().regex(/^e\d+$/).optional(), agentId: z.string().regex(/^a\d+$/).optional(),
-      skillName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/).optional(),
-      pluginName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._-]{0,47}$/).optional(),
-      plan: z.object({ completed: z.int().nonnegative(), total: z.int().positive() })
-        .refine(plan => plan.completed <= plan.total).optional(),
-    }).refine(e => {
-      if (e.mcpMethodId && (e.kind !== 'tool' || e.family !== 'mcp' || !e.parentId)) return false
-      if (e.phase === 'mcpRequested') return e.observation && e.parentId && e.kind === 'tool' &&
-        e.family === 'mcp' && e.status === 'unknown' && !e.wrapper && !e.action
-      return !e.observation || (e.kind === 'skill' && !!e.parentId &&
-        (e.phase === 'skillReadRequested' || e.phase === 'skillReadConfirmed'))
-    })
-      .refine(e => e.kind === 'plugin' ? e.phase === 'pluginSelected' && !!e.pluginName : e.phase !== 'pluginSelected')),
-  }),
-  z.object({
-    ok: z.literal(false), retryable: z.boolean(),
-    error: z.enum(['missing_context', 'conflicting_context', 'invalid_context', 'wrong_session',
-      'expired_cursor', 'not_found', 'pending', 'ambiguous', 'unsafe_path', 'invalid_header',
-      'permission', 'unavailable']),
-  }),
-])
 
 function upsert<T extends {id: string}>(prev: T[], incoming: T[], order: (t: T) => number) {
   if (!incoming.length) return prev
@@ -114,11 +69,13 @@ export function observe(render: (state: Feed) => void, dispose: () => void) {
   }
 
   function receive(value: unknown) {
-    const { data } = reply.safeParse(value)
-    if (!data) return stop('unsupported')
+    // Never render bridge errors or a text fallback.
+    const response = pulseResultSchema.safeParse(value)
+    if (!response.success) return stop('unsupported')
+    const { data } = response
     if (!data.ok) {
-      const recoverable = ['expired_cursor', 'not_found', 'pending', 'unavailable']
-      if (!data.retryable || !recoverable.includes(data.error)) return stop(data.error)
+      // A host retry flag cannot make invalid timeline data recoverable.
+      if (!data.retryable || !isRetryable(data.error)) return stop(data.error)
       cursor = undefined
       return retry(data.error)
     }

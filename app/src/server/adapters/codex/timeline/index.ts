@@ -1,4 +1,4 @@
-import type { Kind, PulseEvent, Status, Turn } from '../../shared/protocol.js'
+import type { Kind, PulseEvent, Status, Turn } from '../../../../shared/protocol.js'
 import { duration, fields, identify, key, ms, result, status, tag } from './evidence.js'
 import type { Fields, Tool } from './evidence.js'
 import { CommandLinks } from './commands.js'

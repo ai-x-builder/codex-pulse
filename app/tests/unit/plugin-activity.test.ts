@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Timeline } from '../../src/server/timeline/index.js'
+import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
 import { filterCountsFor, headline, project, rowsFor } from '../../src/panel/projection.js'
 
 const marker = 'private-fixture'

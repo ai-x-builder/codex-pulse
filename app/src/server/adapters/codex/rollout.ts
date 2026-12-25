@@ -2,12 +2,8 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import type { Problem } from '../shared/protocol.js'
+import { SourceError, type SessionReader } from '../../source.js'
 import { Timeline } from './timeline/index.js'
-
-export class SourceError extends Error {
-  constructor(readonly problem: Problem) { super(problem) }
-}
 
 // Only examine directory entries, never open another rollout to choose a session.
 async function locate(home: string, thread: string) {
@@ -70,7 +66,7 @@ async function fingerprint(file: FileHandle, start: number, end: number) {
   return createHash('sha256').update(buf).digest('hex')
 }
 
-export class Rollout {
+export class Rollout implements SessionReader {
   private path?: string
   private dirModified?: number
   private locatedAt = 0
@@ -87,11 +83,25 @@ export class Rollout {
   private ownHistoryFrom = 0
   private events: Timeline
 
-  constructor(private readonly home: string, readonly thread: string) {
+  constructor(private readonly home: string, private readonly thread: string) {
     this.events = new Timeline(thread)
   }
 
   async read() {
+    try {
+      return await this.readBatch()
+    } catch (err) {
+      if (err instanceof SourceError) throw err
+      switch ((err as NodeJS.ErrnoException)?.code) {
+        case 'ENOENT': throw new SourceError('not_found')
+        case 'EACCES': case 'EPERM': throw new SourceError('permission')
+        case 'ELOOP': case 'ENOTDIR': throw new SourceError('unsafe_path')
+        default: throw new SourceError('unavailable')
+      }
+    }
+  }
+
+  private async readBatch() {
     // Keep a per-reader location. Recheck uniqueness on changes to the day
     // directory, and periodically for copies made in other date directories.
     if (!this.path || Date.now() - this.locatedAt > 60_000 ||
