@@ -167,9 +167,9 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 }
 .compact .row { display: flex; padding: 0; align-items: center; justify-content: space-between; gap: 6px }
 .compact strong { font-weight: 480 }
+.compact details:not([open]) > summary:has(.node.completed) strong { font-weight: 400 }
 .compact details:not([open]) > summary:has(.node.completed):not(:hover, :focus-visible) strong {
   color: color-mix(in srgb, var(--muted) 82%, var(--ink));
-  font-weight: 400;
 }
 .compact summary:has(.node:is(.running, .waiting, .failed)) strong, .branch strong { font-weight: 590 }
 .compact .meta { flex: none; margin: 0; font-size: 11px }

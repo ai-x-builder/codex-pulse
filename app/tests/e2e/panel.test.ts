@@ -845,6 +845,29 @@ test('successful repeats stay expandable while polling and never hide a failure 
   assert.deepEqual(p.errors, [])
 })
 
+test('compact keeps the next click target stable when hovering a completed skill', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  await p.page.setViewportSize({ width: 296, height: 552 })
+  await p.enter(snapshot('alpha', [
+    event(1, { kind: 'skill', pluginName: 'report', skillName: 'check', phase: 'skillReadConfirmed',
+      title: 'check · Instructions read', durationMs: 0 }),
+    event(2, { action: 'Run unit tests', status: 'running', durationMs: undefined }),
+  ]))
+  const skill = f.locator('li.skill summary')
+  const next = f.locator('li.tool summary')
+  const weight = () => skill.locator('strong').evaluate(el => getComputedStyle(el).fontWeight)
+  const initial = await weight()
+  const target = await next.boundingBox()
+  assert.ok(target)
+  await skill.hover()
+  assert.deepEqual(await next.boundingBox(), target)
+  assert.equal(await weight(), initial)
+  await p.page.mouse.click(target.x + target.width / 2, target.y + target.height / 2)
+  assert.equal(await f.locator('details[open] strong').innerText(), 'Run unit tests')
+  assert.deepEqual(p.errors, [])
+})
+
 test('compact reveals short successful timings and row arrows on hover, focus and expansion', async t => {
   const p = await panel(t)
   const f = p.frame
