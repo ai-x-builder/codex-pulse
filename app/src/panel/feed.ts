@@ -33,13 +33,19 @@ const reply: z.ZodType<PulseResult> = z.discriminatedUnion('ok', [
       evidence: z.string().optional(), durationMs: z.number().nonnegative().optional(),
       action: action.optional(), wrapper: z.literal(true).optional(), observation: z.literal(true).optional(),
       family: z.enum(['shell', 'mcp']).optional(),
+      mcpMethodId: z.string().regex(/^m[1-9]\d*$/).optional(),
       parentId: z.string().regex(/^e\d+$/).optional(), agentId: z.string().regex(/^a\d+$/).optional(),
       skillName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/).optional(),
       pluginName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._-]{0,47}$/).optional(),
       plan: z.object({ completed: z.int().nonnegative(), total: z.int().positive() })
         .refine(plan => plan.completed <= plan.total).optional(),
-    }).refine(e => !e.observation || (e.kind === 'skill' && !!e.parentId &&
-      (e.phase === 'skillReadRequested' || e.phase === 'skillReadConfirmed')))
+    }).refine(e => {
+      if (e.mcpMethodId && (e.kind !== 'tool' || e.family !== 'mcp' || !e.parentId)) return false
+      if (e.phase === 'mcpRequested') return e.observation && e.parentId && e.kind === 'tool' &&
+        e.family === 'mcp' && e.status === 'unknown' && !e.wrapper && !e.action
+      return !e.observation || (e.kind === 'skill' && !!e.parentId &&
+        (e.phase === 'skillReadRequested' || e.phase === 'skillReadConfirmed'))
+    })
       .refine(e => e.kind === 'plugin' ? e.phase === 'pluginSelected' && !!e.pluginName : e.phase !== 'pluginSelected')),
   }),
   z.object({

@@ -45,15 +45,17 @@ export function status(v: unknown): Status {
 }
 
 export type Skill = Read & { action: 'read' | 'script' }
+type Observation = Read | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
 export type Tool = {
   title: string
   family?: 'shell' | 'mcp'
+  mcpMethod?: string
   action?: Action
   signature?: string
   invocation?: ReturnType<typeof wrapperCommands>
   skill?: Skill
   pluginName?: string
-  reads?: Read[]
+  observations?: Observation[]
   allRequired?: boolean
   ignore?: boolean
   execution?: 'process' | 'script' | 'wait'
@@ -85,14 +87,15 @@ function shell(command: unknown, cwd?: unknown): Tool {
   const title = programs.has(program) ? 'Shell · ' + program : 'Shell'
   const reads = shellReads(line, argv, cwd)
   if (reads?.single) return { title, signature, skill: { ...reads.single, action: 'read' } }
+  const details = { title, signature, observations: reads?.reads, allRequired: reads?.allRequired }
   if (simple && /[;&|<>\n`$()\\#*?]/.test(text)) {
-    return { title, signature, action: classifyCompound(text), ...reads }
+    return { ...details, action: classifyCompound(text) }
   }
   const operand = (i: number) => key(parts[i]).replace(/^(['"])([^'"]+)\1$/, '$2')
   const file = operand(['python', 'python3', 'node', 'ruby', 'bash', 'sh', 'zsh'].includes(program) ? 1 : 0)
   const script = /\/scripts\/[\w.-]+$/.test(file) && !file.includes('..') && skillPath(file)
   if (script) return { title, signature, skill: { ...script, action: 'script', via: 'Skill scripts' } }
-  return { title, signature, action: classify(parts), ...reads }
+  return { ...details, action: classify(parts) }
 }
 
 function mcpTool(server: string, method: string, pluginId: unknown): Tool {
@@ -102,8 +105,12 @@ function mcpTool(server: string, method: string, pluginId: unknown): Tool {
   const plugin = pluginName(pluginId ?? app?.[1])
   const title = ['MCP', plugin && (server === plugin || app) ? '' : label(server), label(app?.[2] ?? method)]
     .filter(Boolean).join(' · ')
+  // Attribution can arrive after the call. Match the typed endpoint, never
+  // the display label (which omits the server when it equals the plugin).
+  const parts = app ? [label(server), label(app[1]), label(app[2])] : [label(server), label(method)]
+  const mcpMethod = parts.every(Boolean) ? JSON.stringify(parts) : undefined
   const action = server === 'cua_repl' && method === 'js' ? 'Computer use' : undefined
-  return { title, family: 'mcp', action, ...(plugin && { pluginName: plugin }) }
+  return { title, family: 'mcp', mcpMethod, action, ...(plugin && { pluginName: plugin }) }
 }
 
 // App notifications can be standalone named outputs with no request, call
@@ -144,7 +151,7 @@ export function identify(p: Fields, type: string): Tool | undefined {
     if (type === 'commandexecution' && !summary.skill) {
       const records = p.parsed_cmd ?? p.parsedCmd
       summary.action ??= parsedAction(records)
-      if (command == null) summary.reads = parsedReads(records)
+      if (command == null) summary.observations = parsedReads(records)
     }
     return { ...summary, family: 'shell', execution: 'process' }
   }
@@ -160,28 +167,44 @@ export function identify(p: Fields, type: string): Tool | undefined {
   if (type.startsWith('toolsearch')) return { title: 'Tool search' }
   if (name === 'functions.exec' || ['exec', 'code_mode'].includes(name)) {
     const code = p.input ?? args.code ?? p.arguments
-    const requested: Read[] = []
+    // Both callbacks run in source order after the entire script validates.
+    const requested: Observation[] = []
+    let shellReadsLeft = 16
+    let hidden = false
     const parsed = wrapperCommands(code, (line, workdir) => {
       const summary = shell(line, workdir)
-      if (summary.skill?.action === 'read') requested.push(summary.skill)
-      if (summary.reads) requested.push(...summary.reads)
-      return summary.action
-    })
-    if (parsed?.mcp) {
-      const inner = identify({ name: parsed.mcp }, 'functioncall')
-      if (inner?.ignore) return inner
-      if (inner?.family === 'mcp') {
-        return { ...inner, title: 'Script · ' + inner.title, action: undefined, execution: 'script' }
+      // Limit inferred file observations separately. A large file list
+      // cannot consume the slots for direct calls later in the script.
+      const files = summary.skill?.action === 'read' ? [summary.skill] : summary.observations
+      if (files && shellReadsLeft) {
+        const batch = files.slice(0, shellReadsLeft)
+        requested.push(...batch)
+        shellReadsLeft -= batch.length
       }
+      return summary.action
+    }, request => {
+      if (typeof request !== 'string') {
+        const skill = read(request, 'tools.skills__read')
+        if (skill) requested.push(skill)
+        return
+      }
+      const inner = identify({ name: request }, 'functioncall')
+      if (inner?.ignore) hidden = true
+      if (inner?.family === 'mcp') {
+        requested.push({ family: 'mcp', title: inner.title, pluginName: inner.pluginName, mcpMethod: inner.mcpMethod })
+      }
+    })
+    const first = requested[0]
+    if (parsed?.mcp && first && 'family' in first) {
+      return { ...first, title: 'Script · ' + first.title, execution: 'script' }
     }
-    if (parsed?.reads) {
-      const reads = parsed.reads.map(args => read(args, 'tools.skills__read')!)
-      return { title: 'functions.exec', execution: 'script',
-        ...(reads.length === 1 ? { skill: reads[0] } : { reads, action: 'Run script' }) }
+    if (parsed?.reads?.length === 1 && !parsed.compound) {
+      return { title: 'functions.exec', execution: 'script', skill: read(parsed.reads[0], 'tools.skills__read') }
     }
     const invocation = parsed?.commands.length ? parsed : undefined
+    if (hidden && !invocation && !requested.length) return { title: '', ignore: true }
     return { title: 'functions.exec', execution: 'script', invocation,
-      reads: invocation && requested.length ? requested.slice(0, 16) : undefined,
+      observations: parsed && requested.length ? requested : undefined,
       action: invocation ? 'Run script' : parsed?.action ?? 'Run script' }
   }
   if (name === 'wait' || name === 'functions.wait') {

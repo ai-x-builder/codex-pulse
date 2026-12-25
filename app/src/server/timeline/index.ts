@@ -35,6 +35,7 @@ type State = {
   waiting: Set<string>
   pending: Set<Activity>
   partialStarts: Map<Activity, { signature: string, source?: string }>
+  mcpMethods: Map<string, string>
   readonly commands: CommandLinks
 }
 
@@ -99,7 +100,7 @@ export class Timeline {
     const turn: Turn = { id: 't' + number, number, status: 'unknown' }
     const state: State = {
       turn, anonymous: !id, activities: new Map(), ignored, waiting: new Set(), pending: new Set(),
-      commands: new CommandLinks(), partialStarts: new Map()
+      commands: new CommandLinks(), partialStarts: new Map(), mcpMethods: new Map(),
     }
     this.turns.set(lookup, state)
     this.active = state
@@ -136,6 +137,15 @@ export class Timeline {
     }
     if (kind === 'tool' && row.tool?.execution === 'script') event.wrapper = true
     if (kind === 'tool' && row.tool?.family) event.family = row.tool.family
+    if (kind === 'skill' && (row.tool?.family === 'shell' || row.observation && evidence !== 'tools.skills__read')) {
+      event.family = 'shell'
+    }
+    if (row.parentId && row.tool?.mcpMethod) {
+      const key = row.tool.mcpMethod
+      const alias = s.mcpMethods.get(key) ?? 'm' + (s.mcpMethods.size + 1)
+      s.mcpMethods.set(key, alias)
+      event.mcpMethodId = alias
+    }
     if (row.parentId) event.parentId = row.parentId
     if (row.agentId) event.agentId = row.agentId
     if (row.skillName) event.skillName = row.skillName
@@ -441,7 +451,7 @@ export class Timeline {
     // An anonymous end record must not discard either the name or source.
     if (tool?.pluginName) row.pluginName = tool.pluginName
     if (tool && (!row.tool || (!output && !waiting && !unnamedMcp(type, p)
-        && (!row.tool.skill || tool.skill) && (!row.tool.reads || tool.reads)))) row.tool = tool
+        && (!row.tool.skill || tool.skill) && (!row.tool.observations || tool.observations)))) row.tool = tool
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
@@ -518,12 +528,25 @@ export class Timeline {
     }
     this.emit(s, row, row.start ?? row.end ?? at, skill ? 'skill' : 'tool', title, final, evidence,
       row.duration ?? elapsed(row.start, row.end), phase)
-    // Keep the original operation (and its one outcome) for compound reads.
-    // Neither a script result nor the last command in a list attests each file.
+    // A script result cannot attest individual requests. Only a command
+    // that requires every file to succeed can confirm its file reads.
     const confirmed = row.tool.allRequired && row.success && final === 'completed'
-    for (const read of row.tool.reads ?? []) {
+    for (const [index, read] of (row.tool.observations ?? []).entries()) {
+      if ('family' in read) {
+        const child = this.entry(s, 'mcp:' + row.id + ':' + index)
+        child.parentId = row.id
+        child.observation = true
+        child.tool = read
+        child.pluginName = read.pluginName
+        this.emit(s, child, row.start ?? row.end ?? at, 'tool', read.title, 'unknown',
+          'MCP request in script', undefined, 'mcpRequested')
+        continue
+      }
       if (!read.name) continue
-      const child = this.entry(s, 'read:' + row.id + ':' + (read.pluginName ?? '') + ':' + read.name)
+      // A shell command can list the same file more than once. Separate
+      // skills.read invocations each have their own place in the batch.
+      const target = read.via === 'tools.skills__read' ? String(index) : (read.pluginName ?? '') + ':' + read.name
+      const child = this.entry(s, 'read:' + row.id + ':' + target)
       child.parentId = row.id
       child.observation = true
       child.skillName = read.name

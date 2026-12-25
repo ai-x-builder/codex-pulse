@@ -20,7 +20,7 @@ export type Action = typeof actions[number]
 // The panel uses these markers to distinguish a read from a completed skill,
 // and a start record from a completed turn, independently of the display text.
 export const eventPhases = [
-  'turnStart', 'pluginSelected', 'skillSelected', 'skillReadRequested', 'skillReadConfirmed', 'skillScript',
+  'turnStart', 'pluginSelected', 'skillSelected', 'skillReadRequested', 'skillReadConfirmed', 'skillScript', 'mcpRequested',
 ] as const
 export interface PulseEvent {
   id: string
@@ -34,11 +34,12 @@ export interface PulseEvent {
   evidence?: string
   action?: Action
   family?: 'shell' | 'mcp'
+  mcpMethodId?: string // Turn-local alias for a linked server and method, independent of plugin attribution.
   wrapper?: true
   agentId?: string
   skillName?: string
   pluginName?: string
-  observation?: true // A skill read within the parent operation, counted only at the parent.
+  observation?: true // A skill read or MCP request counted only at the parent operation.
   plan?: { completed: number, total: number }
   parentId?: string
 }

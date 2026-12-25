@@ -29,23 +29,39 @@ function withPlugin(item: PulseEvent, name: string) {
 export function headline(item: PulseEvent, detailed = false, badge?: Row['badge']) {
   const name = detailed ? item.title : item.action ?? item.title
   // The MCP badge already supplies the protocol prefix. Keep the script marker.
-  return withPlugin(item, badge === 'MCP' ? name.replace(/^(Script · )?MCP · /, '$1') : name)
+  const label = badge === 'MCP' ? name.replace(/^(Script · )?MCP · /, '$1') : name
+  return withPlugin(item, item.phase === 'mcpRequested' ? label + ' · Requested' : label)
 }
 
-// A wrapper may describe the same read as a later command. Prefer the
-// command's evidence, including when it describes several skills.
-function distinctReads(events: PulseEvent[], byId: Map<string, PulseEvent>) {
+// Prefer linked host records over wrapper observations. Each result replaces
+// at most one request, even when a batch calls the same MCP method twice.
+function distinctObservations(events: PulseEvent[], byId: Map<string, PulseEvent>) {
   if (!events.some(item => item.observation)) return events
-  const key = (id: string, item: PulseEvent) => JSON.stringify([item.turnId, id, item.pluginName, item.skillName])
-  const observed = new Set<string>()
+  const key = (id: string, item: PulseEvent) => {
+    if (item.kind === 'skill' && item.skillName && item.phase !== 'skillScript') {
+      return JSON.stringify([item.turnId, id, item.family, item.pluginName, item.skillName])
+    }
+    if (item.mcpMethodId) return JSON.stringify([item.turnId, id, item.mcpMethodId])
+  }
+  const observed = new Map<string, number>()
   for (const item of events) {
-    if (item.kind !== 'skill' || !item.skillName || !item.parentId) continue
+    if (!item.parentId || item.wrapper) continue
     const parent = byId.get(item.parentId)
     if (!parent || parent.turnId !== item.turnId || (item.observation && parent.wrapper)) continue
     const owner = item.observation ? parent.parentId && byId.get(parent.parentId) : parent
-    if (owner && owner.wrapper && owner.turnId === item.turnId) observed.add(key(owner.id, item))
+    if (!owner || !owner.wrapper || owner.turnId !== item.turnId) continue
+    const id = key(owner.id, item)
+    if (id) observed.set(id, (observed.get(id) ?? 0) + 1)
   }
-  return events.filter(item => !item.observation || !item.parentId || !observed.has(key(item.parentId, item)))
+  return events.filter(item => {
+    if (!item.observation || !item.parentId) return true
+    const id = key(item.parentId, item)
+    if (!id) return true
+    const count = observed.get(id)
+    if (!count) return true
+    observed.set(id, count - 1)
+    return false
+  })
 }
 
 // Presentation is derived from the complete set of upserts for one turn.
@@ -54,7 +70,7 @@ export function project(events: PulseEvent[]) {
   const byId = new Map(events.map(item => [item.id, item]))
   const redundant = new Set<string>()
   const intervals = new Map<string, number>()
-  const entries = distinctReads(events, byId).map(item => {
+  const entries = distinctObservations(events, byId).map(item => {
     const entry: Entry = { item }
     const parent = item.parentId && byId.get(item.parentId)
     if (parent && (parent.wrapper || item.observation) && parent.turnId === item.turnId && parent.id !== item.id &&

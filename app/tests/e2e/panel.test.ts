@@ -130,6 +130,10 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
       exit_code: 0 } }) +
     row('event_msg', { type: 'item_completed', item: { type: 'McpToolCall', id: 'C', server: 'docs',
       tool: 'lookup', pluginId: 'docs@secret-marker', status: 'completed' } }) +
+    row('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'batch',
+      input: 'text(await Promise.all([tools.skills__read({package:"build:check"}), ' +
+        'tools.mcp__docs__find({query:"secret-marker"})]))' }) +
+    row('response_item', { type: 'custom_tool_call_output', call_id: 'batch', output: 'Script completed' }) +
     row('response_item', { type: 'function_call_output', namespace: 'agent', name: 'mcp_app_state', output: 'secret-marker' }))
   const call = await p.next('tools/call')
   assert.equal(call.params.name, 'get_pulse_updates')
@@ -142,12 +146,27 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   assert.equal(await turns.locator('option').count(), 2)
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown|secret-marker/i)
   assert.doesNotMatch(JSON.stringify(result._meta), /secret-marker/)
-  assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '2 completed')
+  assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '3 completed')
   await p.frame.getByRole('button', { name: 'Plugin', exact: true }).click()
   assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
     'docs · Selected by user', 'docs:check · Instructions read', 'lint · Instructions read', 'docs · lookup',
+    'build:check · Read requested', 'docs · find · Requested',
   ])
-  assert.deepEqual(await p.frame.locator('.activity-badge').allInnerTexts(), ['Plugin', 'Skill', 'Skill', 'MCP'])
+  assert.deepEqual(await p.frame.locator('.activity-badge').allInnerTexts(), ['Plugin', 'Skill', 'Skill', 'MCP', 'Skill', 'MCP'])
+  await p.frame.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.equal(await p.frame.locator('li.tool .meta span').last().innerText(), 'Unconfirmed')
+  await p.frame.locator('li.tool summary').last().click()
+  await p.frame.getByText('The log does not confirm the outcome of this call.').waitFor()
+  assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '3 completed')
+  await appendFile(file, row('event_msg', { type: 'item_completed', item: { type: 'McpToolCall',
+    id: 'D', parent_call_id: 'batch', server: 'docs', tool: 'find', pluginId: 'docs@secret-marker', status: 'failed' } }))
+  const next = await p.next('tools/call')
+  const update = await client.callTool({ ...next.params, _meta: { threadId } })
+  assert.doesNotMatch(JSON.stringify(update._meta), /secret-marker/)
+  await p.send({ id: next.id, result: update })
+  await p.frame.locator('li.tool .meta').getByText('Failed').waitFor()
+  assert.deepEqual(await p.frame.locator('li.tool summary strong').allInnerTexts(), ['docs · lookup', 'docs · find'])
+  assert.deepEqual(await p.frame.getByLabel('Activity counts').locator('span').allInnerTexts(), ['2 completed', '1 failed'])
   await p.frame.getByRole('button', { name: 'All', exact: true }).click()
   await turns.selectOption('t1')
   await p.frame.locator('ol').getByText('Turn completed').waitFor()
@@ -719,7 +738,14 @@ test('invalid semantic labels and impossible plans never render', async t => {
   ]) })
   await p.frame.getByText(/Unexpected response/).waitFor()
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /private-marker/)
-  for (const invalid of [{ pluginName: '/private-marker' }, { observation: true }] as const) {
+  for (const invalid of [
+    { pluginName: '/private-marker' }, { observation: true },
+    { mcpMethodId: 'm1', family: 'shell', parentId: 'e2' },
+    { mcpMethodId: 'private-marker', family: 'mcp', parentId: 'e2' },
+    { family: 'mcp', phase: 'mcpRequested', observation: true, parentId: 'e2', status: 'completed' },
+    { family: 'mcp', phase: 'mcpRequested', observation: true, status: 'unknown' },
+    { family: 'shell', phase: 'mcpRequested', observation: true, parentId: 'e2', status: 'unknown' },
+  ] as const) {
     await p.send(input)
     await p.send({ id: await p.reopen(), result: snapshot('alpha', [event(1, { title: 'private-marker', ...invalid })]) })
     await p.frame.getByText(/Unexpected response/).waitFor()

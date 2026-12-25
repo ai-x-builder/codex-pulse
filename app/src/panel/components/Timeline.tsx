@@ -20,7 +20,7 @@ function eventStatus(item: PulseEvent) {
   switch (item.phase) {
     case 'turnStart': return 'Started'
     case 'pluginSelected': case 'skillSelected': return 'Selected'
-    case 'skillReadRequested': return 'Unconfirmed'
+    case 'skillReadRequested': case 'mcpRequested': return 'Unconfirmed'
     case 'skillReadConfirmed': return 'Read'
     case 'skillScript': return item.status === 'completed' ? 'Script completed' : statuses[item.status]
     default: return statuses[item.status]

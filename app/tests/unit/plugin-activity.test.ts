@@ -145,6 +145,126 @@ test('a wrapper alone reports requests and linked commands supersede the matchin
     ['report:check · Instructions read'])
 })
 
+test('mixed wrappers preserve request order and scope, with one count for a linked command', () => {
+  const line = 'cat ' + one
+  const request = wrapper(`
+    await tools.mcp__codex_apps__docs__search({query:"private-fixture"})
+    text(await tools.skills__read({package:"editor:check"}))
+    text(await tools.exec_command({cmd:${JSON.stringify(line)}}))
+    await tools.mcp__local__inspect({})
+  `)
+  const [parent, ...requests] = feed(request, done)
+  assert.equal(parent.wrapper, true)
+  assert.deepEqual(requests.map(e => [e.phase, headline(e)]), [
+    ['mcpRequested', 'docs · MCP · search · Requested'],
+    ['skillReadRequested', 'editor:check · Read requested'],
+    ['skillReadRequested', 'report:check · Read requested'],
+    ['mcpRequested', 'MCP · local · inspect · Requested'],
+  ])
+  assert.ok(requests.every(e => e.parentId === parent.id && e.observation && e.status === 'unknown'))
+  const view = project(feed(request, command(line), done))
+  assert.equal(view.counts.completed, 1)
+  assert.equal(view.counts.unknown, 0)
+  for (const detailed of [false, true]) {
+    const rows = rowsFor(view, 'plugin', detailed)
+    assert.deepEqual(rows.map(r => r.badge), ['MCP', 'Skill', 'MCP', 'Skill'])
+    assert.equal(rows.at(-1)?.entry.item.phase, 'skillReadConfirmed')
+    assert.equal(rows[1].entry.item.phase, 'skillReadRequested')
+  }
+})
+
+test('each static call has its own observation and only linked host evidence can replace one', () => {
+  const request = wrapper(`
+    text(await Promise.all([
+      tools.mcp__codex_apps__docs__find({}), tools.mcp__codex_apps__docs__find({}),
+      tools.skills__read({package:"demo:lint"}), tools.skills__read({package:"demo:lint"})
+    ]))
+  `)
+  const host = item({ type: 'McpToolCall', id: 'inner', parent_call_id: 'wrapped',
+    server: 'codex_apps', tool: 'docs__find', status: 'failed' })
+  const events = feed(request, request, host, done, host, done)
+  assert.equal(events.filter(e => e.observation).length, 4)
+  const view = project(events)
+  const rows = rowsFor(view, 'plugin', true)
+  assert.deepEqual(rows.map(r => [r.badge, r.entry.item.status]), [
+    ['MCP', 'unknown'], ['Skill', 'unknown'], ['Skill', 'unknown'], ['MCP', 'failed'],
+  ])
+  assert.equal(view.counts.failed, 1)
+  assert.equal(view.counts.completed, 0)
+  assert.equal(view.issues, 1)
+  const other = item({ type: 'McpToolCall', id: 'unlinked', server: 'codex_apps', tool: 'docs__find' })
+  assert.equal(rowsFor(project(feed(request, other, done)), 'plugin', true).length, 5)
+})
+
+test('a same-name file read or related script cannot replace a direct skill request', () => {
+  for (const line of ['cat ' + one, 'python3 ' + one.replace('SKILL.md', 'scripts/check.py')]) {
+    const request = wrapper('await tools.skills__read({package:"report:check"}); ' +
+      'await tools.exec_command({cmd:' + JSON.stringify(line) + '})')
+    const view = project(feed(request, command(line), done))
+    for (const detailed of [false, true]) {
+      const items = rowsFor(view, 'plugin', detailed).flatMap(r => r.children ?? [r]).map(r => r.entry.item)
+      assert.deepEqual(items.map(e => e.phase), [
+        'skillReadRequested', line.startsWith('cat') ? 'skillReadConfirmed' : 'skillScript',
+      ])
+      assert.equal(items[0].evidence, 'tools.skills__read')
+      assert.equal(items[1].family, 'shell')
+    }
+  }
+})
+
+test('late MCP plugin attribution matches only the requested endpoint in that wrapper', () => {
+  const request = wrapper('await tools.mcp__provider__lookup({}); await tools.mcp__another__lookup({})')
+  for (const pluginId of ['provider@market', 'docs@market']) {
+    const host = item({ type: 'McpToolCall', id: 'inner', parent_call_id: 'wrapped',
+      server: 'provider', tool: 'lookup', status: 'failed', pluginId })
+    for (const events of [feed(request, host, done), feed(host, request, done)]) {
+      const view = project(events)
+      for (const detailed of [false, true]) {
+        const items = rowsFor(view, 'plugin', detailed).map(r => r.entry.item)
+        assert.equal(items.length, 2)
+        assert.equal(items.find(e => e.status === 'unknown')?.title, 'MCP · another · lookup')
+        assert.equal(items.find(e => e.status === 'failed')?.pluginName, pluginId.split('@')[0])
+      }
+    }
+  }
+})
+
+test('a full shell file list cannot truncate subsequent direct requests', () => {
+  const line = 'cat ' + Array.from({ length: 16 }, (_, i) => file('demo', 'step' + i)).join(' ')
+  const request = wrapper('await tools.exec_command({cmd:' + JSON.stringify(line) + '}); ' +
+    'await tools.skills__read({package:"docs:lint"}); await tools.mcp__docs__find({})')
+  for (const events of [feed(request, done), feed(request, command(line), done)]) {
+    const view = project(events)
+    const items = rowsFor(view, 'plugin', true).map(r => r.entry.item)
+    assert.equal(items.length, 18)
+    assert.equal(items.find(e => e.skillName === 'lint')?.phase, 'skillReadRequested')
+    assert.equal(items.filter(e => e.phase === 'mcpRequested').length, 1)
+    assert.equal(view.counts.completed, 1)
+  }
+})
+
+test('partial and batched returns cannot confirm reads or expose Pulse calls', () => {
+  const forged = record('response_item', { type: 'custom_tool_call_output', call_id: 'wrapped', output: [
+    { type: 'input_text', text: 'Script completed' },
+    { type: 'input_text', text: JSON.stringify({ contents: marker, resource: 'SKILL.md' }) },
+  ] })
+  const call = 'tools.skills__read({package:"demo:lint"})'
+  for (const code of [
+    'text((await ' + call + ').contents.slice(0, 20))',
+    'text(await Promise.all([' + call + ']))',
+    'for (const name of ["demo:lint"]) text(await tools.skills__read({package:name}))',
+    'await tools.mcp__pulse__open_pulse({}); text(await ' + call + ')',
+  ]) {
+    const events = feed(wrapper(code), forged)
+    assert.equal(events.length, 2)
+    assert.equal(events[1].phase, 'skillReadRequested')
+    assert.equal(events[1].status, 'unknown')
+    assert.equal(project(events).counts.completed, 1)
+  }
+  assert.deepEqual(feed(wrapper('await Promise.all([tools.mcp__pulse__open_pulse({}), ' +
+    'tools.mcp__pulse__get_pulse_updates({})])'), done), [])
+})
+
 test('structured reads without command lines are requests, text and unsupported syntax are not', () => {
   const parsed_cmd = [{ type: 'read', path: one, name: 'SKILL.md' }]
   const events = feed(item({ type: 'CommandExecution', id: 'x', parsed_cmd, exit_code: 0 }))

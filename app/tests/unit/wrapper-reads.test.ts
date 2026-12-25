@@ -32,10 +32,55 @@ test('a single static MCP request retains only the full method name', () => {
   assert.equal(parse('const r = await tools.mcp__demo__search({}); text(r)')?.mcp, 'mcp__demo__search')
 })
 
-test('wrapped reads and MCP calls reject ambiguous, dynamic, mixed or oversized inputs', () => {
+function compound(code: string, expected: unknown[], commands: string[] = []) {
+  const steps: unknown[] = []
+  const result = wrapperCommands(code, line => { steps.push('command'); return 'Read file' }, step => steps.push(step))
+  assert.deepEqual(steps, expected, code)
+  assert.deepEqual(result, { commands: commands.map(commandKey), directOutput: false, compound: true }, code)
+}
+
+test('parallel calls, static maps and literal loops retain only ordered skill requests', () => {
+  const expected = [{ package: 'sample:lint' }, { package: 'sample:check' }]
+  const names = '["sample:lint","sample:check"]'
+  const calls = '[tools.skills__read({package:"sample:lint"}),tools.skills.read({name:"sample:check"})]'
+  for (const code of [
+    'text(await Promise.all(' + calls + '))',
+    'const [a,b] = await Promise.all(' + calls + '); text(a.contents); text(b.contents.slice(0,100))',
+    'const rows = await Promise.all(' + calls + '); text(rows[0].contents); text(rows[1].contents.slice(0,100))',
+    'for (const name of ' + names + ') text((await tools.skills__read({package:name})).contents)',
+    'const names = ' + names + '; for (const name of names) { const r = await tools.skills.read({name}); text(r.contents) }',
+    'const names = ' + names + '; text(await Promise.all(names.map(pkg => tools.skills__read({package:pkg}))))',
+    'await Promise.all(' + names + '.map(async pkg => { const r = await tools.skills__read({package:pkg}); text(r.contents) }))',
+    'const [a,b] = await Promise.all(' + names + '.map(async name => { return await tools.skills.read({name}) })); text(a); text(b)',
+  ]) compound(code, expected)
+  for (const code of [
+    'text((' + read + ').contents.slice(0,200))',
+    'const r = ' + read + '; text(r.contents); text(r.next_cursor)',
+    'const r = ' + read + '; text(r.contents.slice(10))',
+    'text(await Promise.all([' + read.slice(6) + ']))',
+    'for (const pkg of ["sample:lint"]) await tools.skills__read({package:pkg})',
+  ]) compound(code, expected.slice(0, 1))
+})
+
+test('mixed and repeated operations keep command matching without claiming a direct return', () => {
+  const skill = { package: 'sample:lint' }
+  const method = 'mcp__codex_apps__sample__find'
+  const commands = ['cat /private/file']
+  compound(mcp + '; ' + mcp, [method, method])
+  compound(mcp + '; ' + read, [method, skill])
+  compound(read + '; ' + shell, [skill, 'command'], commands)
+  compound(shell + '; ' + read, ['command', skill], commands)
+  compound(shell + '; ' + mcp, ['command', method], commands)
+  compound(mcp + '; ' + shell, [method, 'command'], commands)
+  compound('text(await Promise.all([' + [mcp, shell, read, mcp].map(call => call.slice(6)).join(',') + ']))',
+    [method, 'command', skill, method], commands)
+})
+
+test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs without partial observations', () => {
+  const steps: unknown[] = []
   for (const code of [
     JSON.stringify(read), 'if (false) ' + read, 'async () => ' + read, 'const tools = "other"; ' + read,
-    read + '; text(other.contents)', read + '; ' + shell, shell + '; ' + read,
+    read + '; text(other.contents)', '/* ' + read + ' */', read + '; if(false) ' + mcp,
     'await tools["skills__read"]({package:"demo"})', 'await other.skills.read({package:"demo"})',
     'await tools.skills__read({package:dynamic})', 'await tools.skills__read({package:"demo", ...options})',
     'await tools.skills__read({package:"demo", authority:{kind:load()}})',
@@ -45,10 +90,30 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic, mixed or oversized 
     'await tools.skills__read({name:"demo", resource:null})',
     'await tools.skills__read({name:"' + 'a'.repeat(257) + '"})',
     (read + ';').repeat(17), ' '.repeat(24_576) + read,
-    mcp + '; ' + mcp, mcp + '; ' + read, shell + '; ' + mcp, mcp + '; ' + shell,
     'await tools.mcp__sample__find({...options})', 'await tools.mcp__sample__find({query:load()})',
     'await tools.mcp__sample({})', 'text((' + shell + ').contents)',
-  ]) assert.equal(parse(code), undefined, code.slice(0, 100))
+    'const Promise = "other"; await Promise.all([' + read + '])',
+    'await Promise.any([' + read + '])', 'await Promise.all([' + read + ', ...other])',
+    'await Promise.all([' + shell + ', false && tools.skills__read({package:"demo"})])',
+    'const [tools] = await Promise.all([' + read + ']); ' + read,
+    'const r = ' + read + '; text(r.contents.slice(0,run()))',
+    'for (const p of packages) ' + read, 'for (const tools of ["demo"]) ' + read,
+    'for (const p of ["one",dynamic]) ' + read, 'for (const p of ["one"]) { if (p) ' + read + ' }',
+    'for (const p of ["one"]) { ' + read + '; break }',
+    'for (const p of ["one"]) for (const q of ["two"]) ' + read,
+    'await Promise.all(["a"].map(tools => tools.skills__read({package:"demo"})))',
+    'await Promise.all(["a"].map(p => false && tools.skills__read({package:p})))',
+    'await Promise.all(["a"].map(async p => { if (p) ' + read + ' }))',
+    'await Promise.all(["a"].map(async p => { await Promise.all([' + read + ']) }))',
+    'const r = await Promise.all([' + read + ']); text(r[i].contents)',
+    'const r = await Promise.all([' + read + ']); text(r[1].contents)',
+    'await Promise.all([' + Array(17).fill(read.slice(6)).join(',') + '])',
+    'for (const p of [' + Array(9).fill('"a"').join(',') + ']) { ' + read + '; ' + mcp + ' }',
+  ]) {
+    const result = wrapperCommands(code, () => { steps.push('command'); return undefined }, step => steps.push(step))
+    assert.equal(result, undefined, code.slice(0, 100))
+    assert.deepEqual(steps, [], code.slice(0, 100))
+  }
 })
 
 test('every literal command is observed without retaining raw lines or changing process matching', () => {

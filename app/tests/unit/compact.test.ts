@@ -31,7 +31,8 @@ test('UI actions get one consistent, static label for all host call shapes', () 
   for (const payload of [{ name: 'mcp__cua_repl__js' }, { name: 'js', namespace: 'mcp__cua_repl' },
     { name: 'mcp__cua_repl.js' }, { server: 'cua_repl', tool: 'js' }]) {
     const tool = identify({ ...payload, arguments: { title: 'private-title', code: 'private-code' } }, 'functioncall')
-    assert.deepEqual(tool, { title: 'MCP · cua_repl · js', action: 'Computer use', family: 'mcp' })
+    assert.deepEqual(tool, { title: 'MCP · cua_repl · js', action: 'Computer use', family: 'mcp',
+      mcpMethod: JSON.stringify(['cua_repl', 'js']) })
   }
   assert.equal(identify({ server: 'other', tool: 'js' }, 'mcptoolcall')?.action, undefined)
 })

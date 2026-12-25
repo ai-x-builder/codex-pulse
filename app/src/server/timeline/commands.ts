@@ -22,9 +22,7 @@ function constantText(node: Node, constants: Map<string, string>) {
   return node.type === 'Identifier' ? constants.get(node.name) : literalText(node)
 }
 
-function directTool(expression: Node) {
-  if (expression.type !== 'AwaitExpression') return
-  const call = expression.argument
+function directTool(call: Node) {
   if (call.type !== 'CallExpression' || call.optional || call.arguments.length !== 1) return
   const member = call.callee
   if (member.type !== 'MemberExpression' || member.computed || member.optional ||
@@ -128,89 +126,244 @@ type Invocation = {
   action?: Action
   reads?: ReadRequest[]
   mcp?: string
+  compound?: true
 }
 
-// Recognize straight-line calls only. Never run code or search through strings,
-// callbacks, branches or arbitrary JS for a possible command. Discard observations
-// if the complete wrapper is not recognized.
+type Result = 'skill' | 'other' | 'text'
+type Scope = {
+  constants: Map<string, string>
+  lists: Map<string, string[]>
+  results: Map<string, Result | Result[]>
+}
+
+function bindingName(node: Node | null, scope: Scope) {
+  if (node?.type !== 'Identifier') return
+  const { name } = node
+  if (['text', 'tools', 'String', 'Promise'].includes(name) ||
+      scope.constants.has(name) || scope.lists.has(name) || scope.results.has(name)) return
+  return name
+}
+
+function stringList(node: Node, scope: Scope) {
+  if (node.type === 'Identifier') return scope.lists.get(node.name)
+  if (node.type !== 'ArrayExpression' || !node.elements.length || node.elements.length > 16) return
+  const values: string[] = []
+  for (const item of node.elements) {
+    const value = item && constantText(item, scope.constants)
+    if (value == null) return
+    values.push(value)
+  }
+  return values
+}
+
+function iteration(scope: Scope, name: string, value: string): Scope {
+  return {
+    constants: new Map(scope.constants).set(name, value),
+    lists: new Map(scope.lists), results: new Map(scope.results),
+  }
+}
+
+function receiver(node: Node, method: string) {
+  if (node.type !== 'CallExpression' || node.optional) return
+  const member = node.callee
+  if (member.type === 'MemberExpression' && !member.computed && !member.optional &&
+      member.property.type === 'Identifier' && member.property.name === method) return member.object
+}
+
+// Accept only complete, bounded wrappers. The only iterations are over literal
+// strings. Never run a callback or search arbitrary code for an apparent call.
 export function wrapperCommands(code: unknown,
-  describe: (line: string, workdir?: string) => Action | undefined): Invocation | undefined {
+  describe: (line: string, workdir?: string) => Action | undefined,
+  observe?: (value: ReadRequest | string) => void): Invocation | undefined {
   if (typeof code !== 'string' || code.length > 24_576 || !code.includes('tools')) return
-  const commands: string[] = []
-  const reads: ReadRequest[] = []
-  let mcp: string | undefined
+  const steps: (ReadRequest | string | { line: string, workdir?: string, digest: string })[] = []
+  let compound = false
   let directOutput = false
   let action: Action | undefined
-  try {
-    const body = parse(code, { ecmaVersion: 2022, sourceType: 'module' }).body
-    if (body.length > 16) return
-    const variables = new Set<string>()
-    // Only these local constants live for the duration of this parse.
-    const constants = new Map<string, string>()
-    for (const statement of body) {
-      let expr: Node
-      let printed = false
-      if (statement.type === 'VariableDeclaration' && statement.declarations.length === 1) {
-        const binding = statement.declarations[0]
-        if (binding.id.type !== 'Identifier' || !binding.init || ['text', 'tools', 'String'].includes(binding.id.name)) return
-        const value = literalText(binding.init)
-        if (statement.kind === 'const' && value != null) {
-          constants.set(binding.id.name, value)
-          continue
-        }
-        variables.add(binding.id.name)
-        expr = binding.init
-      } else if (statement.type === 'ExpressionStatement') {
-        expr = statement.expression
-        if (expr.type === 'CallExpression' && expr.callee.type === 'Identifier' && expr.callee.name === 'text' &&
-            expr.arguments.length === 1 && !expr.optional) {
-          expr = expr.arguments[0]
-          printed = true
-          directOutput = body.length === 1
-        }
-      } else return
-      // A projected value drops the process envelope. Never trust it for a
-      // background session. Only skill reads can project .contents.
-      let contents = false
-      if (expr.type === 'MemberExpression' && !expr.computed && !expr.optional && expr.property.type === 'Identifier') {
-        contents = expr.property.name === 'contents'
-        if (!contents && !(printed && expr.property.name === 'output')) return
-        expr = expr.object
-        directOutput = false
-      }
-      if (printed && expr.type === 'Identifier' && variables.has(expr.name) && (!contents || reads.length)) continue
-      const tool = directTool(expr)
-      if (!tool || mcp || (contents && tool.method !== 'skills__read')) return
-      if (tool.method === 'skills__read') {
-        if (commands.length || action) return
-        const read = readRequest(tool.args, constants)
-        if (!read) return
-        reads.push(read)
-        continue
-      }
-      if (reads.length) return
-      if (tool.method.length <= 256 && /^mcp__[a-zA-Z0-9]\w*__[a-zA-Z0-9]\w*$/.test(tool.method)) {
-        if (commands.length || action || !staticProperties(tool.args, constants)) return
-        mcp = tool.method
-        continue
-      }
-      if (tool.method !== 'exec_command') {
-        if (commands.length) return
-        const next = scriptAction(tool.method, tool.args, constants)
-        if (!next || (action && next !== action)) return
-        action = next
-        continue
-      }
-      if (action && !commands.length) return
-      const command = literalCommand(tool.args, constants)
+  let calls = 0
+
+  function record(call: Node, { constants }: Scope): Result | undefined {
+    const tool = directTool(call)
+    if (!tool || ++calls > 16) return
+    const { method, args } = tool
+    if (method === 'skills__read') {
+      const read = readRequest(args, constants)
+      if (!read) return
+      steps.push(read)
+      return 'skill'
+    }
+    if (method.length <= 256 && /^mcp__[a-zA-Z0-9]\w*__[a-zA-Z0-9]\w*$/.test(method)) {
+      if (!staticProperties(args, constants)) return
+      steps.push(method)
+    } else if (method === 'exec_command') {
+      const command = literalCommand(args, constants)
       if (!command) return
       const digest = commandKey(command.line)
       if (!digest) return
-      const summary = describe(command.line, command.workdir)
-      action = commands.length ? undefined : summary
-      commands.push(digest)
+      steps.push({ ...command, digest })
+    } else {
+      const next = scriptAction(method, args, constants)
+      if (!next || (action && next !== action)) return
+      action = next
     }
+    return 'other'
+  }
+
+  // Promise.all accepts an explicit array of calls or a single direct map
+  // over known strings. Do not descend into arbitrary callbacks or branches.
+  function batch(input: Node, scope: Scope): Result[] | undefined {
+    compound = true
+    const results: Result[] = []
+    if (input.type === 'ArrayExpression') {
+      if (!input.elements.length || input.elements.length > 16) return
+      for (const element of input.elements) {
+        const result = element && record(element.type === 'AwaitExpression' ? element.argument : element, scope)
+        if (!result) return
+        results.push(result)
+      }
+    } else {
+      const source = receiver(input, 'map')
+      if (!source || input.type !== 'CallExpression' || input.arguments.length !== 1) return
+      const values = stringList(source, scope)
+      const fn = input.arguments[0]
+      if (!values || fn.type !== 'ArrowFunctionExpression' || fn.params.length !== 1) return
+      const name = bindingName(fn.params[0], scope)
+      if (!name) return
+      const body = fn.body.type === 'BlockStatement' ? fn.body.body : []
+      const last = body.at(-1)
+      const returns = last?.type === 'ReturnStatement'
+      const expr = fn.body.type !== 'BlockStatement' ? fn.body : returns && last.argument
+      const prefix = returns ? body.slice(0, -1) : body
+      for (const value of values) {
+        const local = iteration(scope, name, value)
+        const before = calls
+        if (!statements(prefix, local, true)) return
+        const result = expr ? expression(expr, local, 'map') : 'other'
+        if (!result || Array.isArray(result) || calls === before) return
+        results.push(result)
+      }
+    }
+    return results
+  }
+
+  function expression(expr: Node, scope: Scope, context?: 'map' | 'block'): Result | Result[] | undefined {
+    const printed = expr.type === 'CallExpression' && !expr.optional &&
+      expr.callee.type === 'Identifier' && expr.callee.name === 'text' && expr.arguments.length === 1
+    if (printed && expr.type === 'CallExpression') expr = expr.arguments[0]
+    // A projected value can never attest a process ID. A partial skill
+    // response may establish a request, but never a confirmed read.
+    const slice = receiver(expr, 'slice')
+    if (slice && expr.type === 'CallExpression') {
+      if (expr.arguments.length > 2 || !expr.arguments.every(arg => arg.type === 'Literal' &&
+          Number.isSafeInteger(arg.value))) return
+      expr = slice
+      compound = true
+    }
+    let field: string | undefined
+    if (expr.type === 'MemberExpression' && !expr.computed && !expr.optional && expr.property.type === 'Identifier') {
+      field = expr.property.name
+      if (field === 'next_cursor') compound = true
+      else if (field !== 'contents' && !(printed && field === 'output')) return
+      expr = expr.object
+    }
+    let value: Result | Result[] | undefined
+    if (expr.type === 'Identifier' && printed) {
+      value = scope.results.get(expr.name)
+    } else if (expr.type === 'MemberExpression' && expr.computed && !expr.optional && printed &&
+        expr.object.type === 'Identifier' && expr.property.type === 'Literal' && typeof expr.property.value === 'number') {
+      const batchResults = scope.results.get(expr.object.name)
+      if (Array.isArray(batchResults)) value = batchResults[expr.property.value]
+    } else if (expr.type === 'AwaitExpression') {
+      const call = expr.argument
+      const owner = receiver(call, 'all')
+      if (!context && owner?.type === 'Identifier' && owner.name === 'Promise' &&
+          call.type === 'CallExpression' && call.arguments.length === 1) {
+        value = batch(call.arguments[0], scope)
+      } else {
+        value = record(call, scope)
+        directOutput = printed && !field && !slice
+      }
+    } else if (context === 'map' && !printed) value = record(expr, scope)
+    if (!value || ((field === 'contents' || field === 'next_cursor') && value !== 'skill')) return
+    if (slice && !field && value !== 'text') return
+    return field ? 'text' : value
+  }
+
+  function statements(body: Node[], scope: Scope, nested = false): boolean {
+    if (body.length > 16) return false
+    const context = nested ? 'block' : undefined
+    for (const statement of body) {
+      if (statement.type === 'ForOfStatement' && !nested && !statement.await) {
+        const { left, right, body } = statement
+        if (left.type !== 'VariableDeclaration' || left.kind !== 'const' || left.declarations.length !== 1) return false
+        const name = bindingName(left.declarations[0].id, scope)
+        const values = stringList(right, scope)
+        if (!name || !values) return false
+        compound = true
+        for (const value of values) {
+          if (!statements(body.type === 'BlockStatement' ? body.body : [body], iteration(scope, name, value), true)) return false
+        }
+        continue
+      }
+      if (statement.type === 'ExpressionStatement') {
+        if (!expression(statement.expression, scope, context)) return false
+        continue
+      }
+      if (statement.type !== 'VariableDeclaration' || statement.declarations.length !== 1) return false
+      const { id, init } = statement.declarations[0]
+      if (!init) return false
+      if (id.type === 'ArrayPattern') {
+        const values = expression(init, scope, context)
+        if (!Array.isArray(values) || id.elements.length > values.length) return false
+        for (const [index, element] of id.elements.entries()) {
+          const name = bindingName(element, scope)
+          if (!name) return false
+          scope.results.set(name, values[index])
+        }
+      } else {
+        const name = bindingName(id, scope)
+        if (!name) return false
+        const value = statement.kind === 'const' ? literalText(init) : undefined
+        const list = statement.kind === 'const' ? stringList(init, scope) : undefined
+        if (value != null) scope.constants.set(name, value)
+        else if (list) scope.lists.set(name, list)
+        else {
+          const result = expression(init, scope, context)
+          if (!result) return false
+          scope.results.set(name, result)
+        }
+      }
+    }
+    return true
+  }
+
+  try {
+    const body = parse(code, { ecmaVersion: 2022, sourceType: 'module' }).body
+    if (!statements(body, { constants: new Map(), lists: new Map(), results: new Map() })) return
+    directOutput &&= body.length === 1 && body[0].type === 'ExpressionStatement'
   } catch { return }
+  if (action && steps.length) return
+  // Only expose observations once the whole wrapper passes validation.
+  // Calls to the two visitors preserve the original interleaving.
+  const commands: string[] = []
+  const reads: ReadRequest[] = []
+  let mcp: string | undefined
+  for (const step of steps) {
+    if (typeof step === 'string') {
+      mcp = step
+      observe?.(step)
+    } else if ('package' in step) {
+      reads.push(step)
+      observe?.(step)
+    } else {
+      const summary = describe(step.line, step.workdir)
+      action = commands.length ? undefined : summary
+      commands.push(step.digest)
+    }
+  }
+  if (steps.length && (compound || (mcp && steps.length > 1) || (reads.length && commands.length))) {
+    return { commands, directOutput: false, compound: true }
+  }
   if (reads.length) return { commands, directOutput: false, reads }
   if (mcp) return { commands, directOutput: false, mcp }
   if (commands.length || action) return { commands, directOutput: directOutput && commands.length === 1, action }

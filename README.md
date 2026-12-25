@@ -40,6 +40,7 @@ Pulse loads the thread's history and checks for updates about once a second whil
 - **All** shows the full timeline, including tool calls.
 - **Plugin** combines three types of activity. Blue **Plugin** labels mark plugin selections and other plugin tools, purple **Skill** labels mark skill activity, and teal **MCP** labels mark MCP calls. Skills and MCP calls appear even when the plugin is unknown.
 - Selecting a plugin or skill does not establish that it ran. For skill instructions, **Read requested** means the log lacks confirmation for that file. **Instructions read** confirms only the read. One command can list several skills while counting as one operation.
+- Pulse can pick out skill reads from multi-line commands and simple batches, including parallel reads. An MCP row marked **Requested** identifies a call in a script. Its outcome stays unconfirmed until the log provides separate evidence. Expanding the row shows the parent script.
 - Expand **Subagents** to see separate timers and follow-up runs. The group counts each agent once, using its latest run.
 - Select **Issues** to see failed, interrupted, and waiting events, even inside collapsed groups. Switching views or filtering leaves the overview counts unchanged.
 - Scroll up or use **Turn** to review history. **Jump to latest** moves to the newest event in the selected turn. **Follow latest** switches to the current turn and clears the filter.

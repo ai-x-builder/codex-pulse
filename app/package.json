@@ -1,6 +1,6 @@
 {
   "name": "pulse",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "test": "node --import tsx --test tests/unit/*.test.ts",
-    "test:integration": "node --import tsx --test tests/integration/*.test.ts && npm run test:app-server && npm run test:lifecycle && node tests/e2e/experiment/edits.mjs",
+    "test:integration": "node --import tsx --test tests/integration/*.test.ts && npm run test:app-server && npm run test:lifecycle && node tests/e2e/experiment/plugin-reads.mjs && node tests/e2e/experiment/edits.mjs",
     "test:app-server": "node tests/e2e/app-server.mjs",
     "test:lifecycle": "node tests/e2e/experiment/lifecycle.mjs",
     "test:bridge": "PULSE_UI_TEST=1 node tests/e2e/app-server.mjs",
