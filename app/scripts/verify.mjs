@@ -16,9 +16,11 @@ export async function verifyDistribution(root) {
   const dir = join(root, pluginDir)
   const json = async path => JSON.parse(await readFile(path, 'utf8'))
   const market = await json(join(root, catalog))
-  assert.equal(market.name, 'pulse-local')
+  assert.equal(market.name, 'pulse')
+  assert.equal(market.interface.displayName, 'Pulse')
   assert.equal(market.plugins.length, 1)
   const [entry] = market.plugins
+  assert.equal(entry.name, 'pulse')
   assert.deepEqual(entry.source, { source: 'local', path: './' + pluginDir })
 
   // The plugins CLI discovers local plugins by string path before reading the Codex catalog.

@@ -21,6 +21,7 @@ test('production stdio server exposes one thread entrypoint, a private delta too
   const client = new Client({ name: 'isolated-fixture', version: '1' })
   t.after(() => client.close())
   await client.connect(transport)
+  assert.equal(client.getServerVersion()?.name, pkg.name)
   assert.equal(client.getServerVersion()?.version, pkg.version)
   assert.match(client.getServerVersion()?.icons?.[0]?.src ?? '', /^data:image\/svg\+xml/)
   const { tools } = await client.listTools()

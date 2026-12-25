@@ -10,7 +10,7 @@ import { verifyDistribution } from '../../scripts/verify.mjs'
 await verifyDistribution(repoRoot)
 const manifest = JSON.parse(await readFile(join(pluginRoot, 'plugin.json'), 'utf8'))
 const listing = manifest.extensions['com.openai'].interface
-assert.equal(listing.displayName, 'Codex Pulse')
+assert.equal(listing.displayName, 'Pulse')
 for (const text of [manifest.description, listing.shortDescription]) {
   assert.match(text, /\bCodex\b/)
   assert.doesNotMatch(text, /\p{Script=Han}/u)

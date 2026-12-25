@@ -20,7 +20,7 @@ Use these commands if you prefer the built-in marketplace or have a custom `CODE
 
 ```sh
 codex plugin marketplace add ai-x-builder/codex-pulse
-codex plugin add codex-pulse@pulse-local
+codex plugin add pulse@pulse
 ```
 
 After either install, open a local conversation and choose **New tab → Open → … → Pulse** on the right. Use **Customize** to pin it.
@@ -49,24 +49,38 @@ Pulse reads local logs and shows event summaries. It stops if it cannot verify t
 ## Manage Pulse
 
 <details>
-<summary>Update or uninstall</summary>
+<summary>Move an existing installation to pulse@pulse</summary>
 
-Both methods install `codex-pulse@pulse-local`. To update Pulse, fetch the latest marketplace revision and refresh the installed plugin with the Codex CLI.
+If `codex plugin list --marketplace pulse-local` shows `codex-pulse@pulse-local`, close Pulse and switch to the new names once. Both the marketplace and the plugin are now named `pulse`. The GitHub repository is unchanged.
 
 ```sh
-codex plugin marketplace upgrade pulse-local
-codex plugin add codex-pulse@pulse-local
+codex plugin remove codex-pulse@pulse-local
+codex plugin marketplace remove pulse-local
+codex plugin marketplace add ai-x-builder/codex-pulse
+codex plugin add pulse@pulse
 ```
 
-To uninstall, close the panel and run `codex plugin remove codex-pulse@pulse-local`. To remove the marketplace too, run `codex plugin marketplace remove pulse-local`. Your conversations stay intact.
+</details>
+
+<details>
+<summary>Update or uninstall</summary>
+
+Both methods install `pulse@pulse`. To update Pulse, fetch the latest marketplace revision and refresh the installed plugin with the Codex CLI.
+
+```sh
+codex plugin marketplace upgrade pulse
+codex plugin add pulse@pulse
+```
+
+To uninstall, close the panel and run `codex plugin remove pulse@pulse`. To remove the marketplace too, run `codex plugin marketplace remove pulse`. Your conversations stay intact.
 
 </details>
 
 <details>
 <summary>Troubleshoot installation or missing events</summary>
 
-- If **the marketplace name is taken**, check `codex plugin marketplace list`. If `pulse-local` points to an obsolete source, run `codex plugin marketplace remove pulse-local` and repeat the [quick start](#quick-start).
-- If **Pulse is missing**, check `codex plugin list --marketplace pulse-local`. If Pulse is enabled, let running tasks finish before restarting the desktop app.
+- If **the marketplace name is taken**, check `codex plugin marketplace list`. If `pulse` points to an obsolete source, run `codex plugin marketplace remove pulse` and repeat the [quick start](#quick-start).
+- If **Pulse is missing**, check `codex plugin list --marketplace pulse`. If Pulse is enabled, let running tasks finish before restarting the desktop app.
 - If **the server fails to start**, check `codex mcp list`. The `pulse` server should run Node.js with a path ending in `dist/server.mjs`.
 - If **the timeline is empty**, select **(latest)** and **All**, then resume updates. If Codex reports a thread ID error, reopen Pulse in that local conversation.
 - If **a skill or plugin is missing**, check whether the parent thread recorded a selection or call. Pulse ignores names in chat text, does not follow child logs and cannot identify every dynamic script.

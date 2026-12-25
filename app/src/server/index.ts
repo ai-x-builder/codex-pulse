@@ -20,7 +20,7 @@ function codexHome() {
   if (process.env.CODEX_HOME) return process.env.CODEX_HOME
   const root = join(import.meta.dirname, '..')
   if (root === process.env.PLUGIN_ROOT &&
-      /\/plugins\/cache\/pulse-local\/codex-pulse\/[^/]+$/.test(root)) {
+      /\/plugins\/cache\/pulse\/pulse\/[^/]+$/.test(root)) {
     return join(root, '../../../../..')
   }
   return join(homedir(), '.codex')
@@ -28,7 +28,7 @@ function codexHome() {
 
 const source = new Pulse(codexHome())
 const server = new McpServer({
-  name: 'codex-pulse', title: 'Pulse', version: PULSE_VERSION,
+  name: 'pulse', title: 'Pulse', version: PULSE_VERSION,
   icons: [{ src: icon, mimeType: 'image/svg+xml', sizes: ['any'] }]
 })
 

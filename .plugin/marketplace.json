@@ -1,6 +1,6 @@
 {
-  "name": "pulse-local",
+  "name": "pulse",
   "plugins": [
-    { "name": "codex-pulse", "source": "./plugins/codex-pulse" }
+    { "name": "pulse", "source": "./plugins/codex-pulse" }
   ]
 }

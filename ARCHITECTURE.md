@@ -38,7 +38,7 @@ Both tools are app-only and return an empty `content` array with no `structuredC
 
 ## Log reading and recovery
 
-The server uses `CODEX_HOME` when available. Some hosts omit it for plugin processes. If the installation path matches both `PLUGIN_ROOT` and `plugins/cache/pulse-local/codex-pulse/<version>`, Pulse derives the Codex home from that path. Otherwise it falls back to `~/.codex`.
+The server uses `CODEX_HOME` when available. Some hosts omit it for plugin processes. If the installation path matches both `PLUGIN_ROOT` and `plugins/cache/pulse/pulse/<version>`, Pulse derives the Codex home from that path. Otherwise it falls back to `~/.codex`.
 
 | Condition | Behavior |
 | --- | --- |
@@ -119,6 +119,6 @@ After [installing Pulse from GitHub](README.md#quick-start), check these interac
 
 Both installers fetch `ai-x-builder/codex-pulse` from GitHub. The Codex CLI reads the [Codex marketplace catalog](.agents/plugins/marketplace.json) directly. The `npx plugins` installer first discovers Pulse through [`.plugin/marketplace.json`](.plugin/marketplace.json), then matches the plugin name in the Codex catalog. The [distribution check](app/scripts/verify.mjs) verifies that the discovery index's `source` string matches the Codex entry's `source.path`.
 
-Both methods cache [the prebuilt plugin](plugins/codex-pulse/) as `codex-pulse@pulse-local`. Codex uses [`mcp.json`](plugins/codex-pulse/mcp.json) to launch `${PLUGIN_ROOT}/dist/server.mjs`, which serves the adjacent `index.html`.
+Both methods cache [the prebuilt plugin](plugins/codex-pulse/) as `pulse@pulse`. Codex uses [`mcp.json`](plugins/codex-pulse/mcp.json) to launch `${PLUGIN_ROOT}/dist/server.mjs`, which serves the adjacent `index.html`.
 
 [CI](.github/workflows/ci.yml) runs the marketplace check before installing development dependencies, then rebuilds and checks for changes to tracked plugin files. Users can [update Pulse](README.md#manage-pulse) once the new revision is available on GitHub.

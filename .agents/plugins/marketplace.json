@@ -1,8 +1,8 @@
 {
-  "name": "pulse-local",
-  "interface": { "displayName": "Codex Pulse" },
+  "name": "pulse",
+  "interface": { "displayName": "Pulse" },
   "plugins": [{
-    "name": "codex-pulse",
+    "name": "pulse",
     "source": { "source": "local", "path": "./plugins/codex-pulse" },
     "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
     "category": "Developer Tools"

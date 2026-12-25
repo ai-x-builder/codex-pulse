@@ -9,8 +9,8 @@ import { catalog, pluginFiles } from '../../../scripts/verify.mjs'
 
 const slug = 'ai-x-builder/codex-pulse'
 const url = 'https://github.com/' + slug + '.git'
-const market = 'pulse-local'
-export const pluginId = 'codex-pulse@' + market
+const market = 'pulse'
+export const pluginId = pkg.name + '@' + market
 
 // Exercise the documented GitHub shorthand against the current build, even
 // before it is pushed. Only the disposable CLI environment can see this Git
@@ -57,7 +57,7 @@ export function installMarketplace(codex, env, cwd) {
   assert.deepEqual(update.errors, [])
   const installed = plugin('add', pluginId)
   assert.equal(installed.version, pkg.version)
-  assert.ok(installed.installedPath.startsWith(env.CODEX_HOME + '/plugins/cache/'))
+  assert.equal(installed.installedPath, join(env.CODEX_HOME, 'plugins/cache', market, pkg.name, pkg.version))
   const plugins = plugin('list', '--marketplace', market).installed
   assert.ok(plugins.some(p => p.pluginId === pluginId && p.enabled && p.version === pkg.version))
   for (const file of pluginFiles) {
