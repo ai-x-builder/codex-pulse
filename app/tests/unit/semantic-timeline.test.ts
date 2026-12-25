@@ -423,7 +423,8 @@ test('counts skip markers, selections and plans, prioritize waits and never chan
   assert.equal(view.active, rows[3])
   assert.deepEqual(view.plan, { completed: 2, total: 4 })
   assert.equal(rowsFor(view, 'plugin', false)[0]?.group?.detail, '2 events')
-  assert.equal(rowsFor(view, 'issue', false).length, view.issues)
+  assert.deepEqual(view.filterCounts, { plugin: 2, agent: 0, issue: 2 })
+  assert.equal(rowsFor(view, 'issue', false).length, view.filterCounts.issue)
   assert.deepEqual(view.counts, { completed: 1, running: 1, waiting: 1, interrupted: 1, failed: 0, unknown: 1 })
   assert.equal(project([]).plan, undefined)
 })
@@ -445,6 +446,7 @@ test('agent intervals retain separate identities, explicit ancestry and issue vi
   assert.equal(rows[1].children?.[0].id, 'e6')
   assert.deepEqual(rowsFor(view, 'issue', false).map(row => row.id), ['e4'])
   assert.equal(rowsFor(view, 'all', true).length, 6)
+  assert.deepEqual(view.filterCounts, { plugin: 0, agent: 5, issue: 1 })
   assert.equal(view.counts.completed, 3)
 })
 

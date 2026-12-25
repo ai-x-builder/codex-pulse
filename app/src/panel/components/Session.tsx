@@ -19,7 +19,7 @@ export function Session({ data }: { data: Snapshot }) {
   }, [latest?.id])
   const view = useMemo(() => project(data.events.filter(e => e.turnId === turn?.id)), [data.events, turn?.id])
   const rows = useMemo(() => rowsFor(view, filter, detailed), [view, filter, detailed])
-  const { counts, issues, plan } = view
+  const { counts, filterCounts, plan } = view
   const active = turn && ['running', 'waiting'].includes(turn.status) ? view.active : undefined
   const recent = active ?? view.latest
   const timer = turn && turnDuration(turn, data.updatedAt)
@@ -64,7 +64,7 @@ export function Session({ data }: { data: Snapshot }) {
       {(Object.keys(filters) as Filter[]).map(key => <button key={key}
         aria-pressed={key === filter} onClick={() => choose(key)}>
         {filters[key]}
-        {key === 'issue' && issues > 0 && <sup>{issues}</sup>}
+        {key !== 'all' && filterCounts[key] > 0 && <sup className={key}>{filterCounts[key]}</sup>}
       </button>)}
     </nav>
     <Timeline key={turn?.id + filter} start={turn?.startedAt} rows={rows} detailed={detailed} now={data.updatedAt}

@@ -147,7 +147,8 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown|secret-marker/i)
   assert.doesNotMatch(JSON.stringify(result._meta), /secret-marker/)
   assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '3 completed')
-  await p.frame.getByRole('button', { name: 'Plugin', exact: true }).click()
+  const plugin = p.frame.getByRole('button', { name: 'Plugin 6', exact: true })
+  await plugin.click()
   assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
     'docs · Selected by user', 'docs:check · Instructions read', 'lint · Instructions read', 'docs · lookup',
     'build:check · Read requested', 'docs · find · Requested',
@@ -166,6 +167,7 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   await p.send({ id: next.id, result: update })
   await p.frame.locator('li.tool .meta').getByText('Failed').waitFor()
   assert.deepEqual(await p.frame.locator('li.tool summary strong').allInnerTexts(), ['docs · lookup', 'docs · find'])
+  assert.ok(await plugin.isVisible(), 'a confirmed MCP call replaces its request without increasing the count')
   assert.deepEqual(await p.frame.getByLabel('Activity counts').locator('span').allInnerTexts(), ['2 completed', '1 failed'])
   await p.frame.getByRole('button', { name: 'All', exact: true }).click()
   await turns.selectOption('t1')
@@ -222,7 +224,7 @@ test('English controls and durations, with evidence labels independent of event 
   assert.ok(await f.getByLabel('Turn duration').isVisible())
   const filters = f.getByRole('navigation', { name: 'Filter events' })
   assert.deepEqual((await filters.getByRole('button').allInnerTexts()).map(label => label.replace(/\s+/g, '')), [
-    'All', 'Plugin', 'Subagents', 'Issues2',
+    'All', 'Plugin6', 'Subagents1', 'Issues2',
   ])
   await filters.getByRole('button', { name: 'Plugin' }).press('Tab')
   await p.page.keyboard.press('Enter')
@@ -266,7 +268,7 @@ test('Plugin distinguishes plugins, skills and MCP calls in both modes and theme
   }
   assert.deepEqual(await titles(), [selection, 'Read files', ...skills, read.title, local, tool])
   assert.equal(await badges.count(), 0)
-  await button('Plugin').click()
+  await button('Plugin 6').click()
   await checkPlugin()
   await f.locator('li.plugin summary').click()
   await f.getByText('Selection alone does not confirm that the plugin ran.').waitFor()
@@ -281,7 +283,7 @@ test('Plugin distinguishes plugins, skills and MCP calls in both modes and theme
   await p.send({ method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } })
   await f.locator('html[data-theme=dark]').waitFor()
   await button('Switch to detailed view').click()
-  await button('Plugin').click()
+  await button('Plugin 6').click()
   await checkPlugin()
   await f.locator('li.tool summary').last().click()
   await f.getByText(/This status describes the wrapper script/).waitFor()
@@ -452,7 +454,7 @@ test('scrolling, filters, safe details, narrow dark theme, pause, hide and retry
   await scroll.evaluate(el => el.scrollTop = 20)
   await button('Jump to latest').click()
   assert.ok(await scroll.evaluate(el => el.scrollTop > 100))
-  await button('Plugin').click()
+  await button('Plugin 1').click()
   assert.equal(await f.locator('li').count(), 1)
   await f.locator('summary').click()
   await f.locator('.detail').waitFor()
@@ -705,6 +707,8 @@ test('nested skills, follow-up intervals, history notice and narrow width', asyn
   assert.equal(await f.getByRole('progressbar').count(), 0)
   assert.equal(await f.locator('.group.skill li').count(), 2)
   assert.match(await f.locator('.group.agent').innerText(), /Follow-up 1/)
+  const filters = f.getByRole('navigation', { name: 'Filter events' })
+  assert.ok(await filters.getByRole('button', { name: 'Subagents 2', exact: true }).isVisible())
   assert.ok(await f.locator('main,nav,.scroll').evaluateAll(els => els.every(el => el.scrollWidth <= el.clientWidth)))
   await p.page.clock.fastForward(1100)
   const update = await p.next('tools/call')
@@ -714,8 +718,9 @@ test('nested skills, follow-up intervals, history notice and narrow width', asyn
     events: [event(7, { turnId: 't2', action: 'Run tests' })], updatedAt: Date.now(), skipped: 0,
   }) })
   await f.locator('summary').getByText('Run tests').waitFor()
+  assert.deepEqual(await filters.getByRole('button').allInnerTexts(), ['All', 'Plugin', 'Subagents', 'Issues'])
   await f.getByLabel('Select turn').selectOption('t1')
-  await f.getByRole('button', { name: 'Plugin', exact: true }).click()
+  await filters.getByRole('button', { name: 'Plugin 2', exact: true }).click()
   assert.equal(await f.locator('.group.skill .branch .activity-badge').innerText(), 'Skill')
   await f.getByRole('button', { name: /Follow latest.*Turn 2/ }).click()
   await f.locator('summary').getByText('Run tests').waitFor()

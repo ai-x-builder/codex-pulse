@@ -191,7 +191,7 @@ test('each static call has its own observation and only linked host evidence can
   ])
   assert.equal(view.counts.failed, 1)
   assert.equal(view.counts.completed, 0)
-  assert.equal(view.issues, 1)
+  assert.deepEqual(view.filterCounts, { plugin: 4, agent: 0, issue: 1 })
   const other = item({ type: 'McpToolCall', id: 'unlinked', server: 'codex_apps', tool: 'docs__find' })
   assert.equal(rowsFor(project(feed(request, other, done)), 'plugin', true).length, 5)
 })

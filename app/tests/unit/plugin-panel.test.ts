@@ -25,6 +25,7 @@ test('Plugin combines selections, skills and MCP calls without changing counts o
   assert.deepEqual(ids('plugin'), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'])
   assert.deepEqual(ids('all'), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9'])
   assert.deepEqual(ids('issue'), ['e6'])
+  assert.deepEqual(view.filterCounts, { plugin: 8, agent: 0, issue: 1 })
   for (const filter of ['all', 'plugin'] as const) {
     const rows = rowsFor(view, filter, false)
     const compactIds = rows.flatMap(r => (r.children ?? [r]).map(child => child.id))

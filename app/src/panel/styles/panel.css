@@ -46,7 +46,7 @@ select { position: absolute; inset: 0; width: 100%; opacity: 0 }
 .running { color: var(--blue) }
 .phase.completed, .live b { color: var(--green) }
 .waiting, .interrupted { color: var(--amber) }
-.failed, sup { color: var(--red) }
+.failed, sup.issue { color: var(--red) }
 .elapsed { margin-left: auto; font-size: 16px; font-weight: 550; letter-spacing: .2px }
 .recent { font-size: 12px; margin-top: 5px }
 .recent > :first-child { flex: none; color: var(--muted) }
