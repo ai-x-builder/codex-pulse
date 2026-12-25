@@ -155,7 +155,10 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 .compact .node {
   width: var(--gutter); height: var(--gutter); margin: 0; background: var(--page); color: var(--muted);
 }
-.compact .node.completed { color: var(--green) }
+.compact .node.completed, .compact .tool > .branch .node {
+  color: color-mix(in srgb, var(--muted) 66%, var(--green));
+}
+.compact .node.completed svg, .compact .tool > .branch .node svg { width: 13px; height: 13px }
 .compact .node.running { color: var(--blue) }
 .compact .node.failed, .attention { color: var(--red) }
 .compact .node.interrupted, .compact .node.waiting { color: var(--amber) }
@@ -164,25 +167,35 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 }
 .compact .row { display: flex; padding: 0; align-items: center; justify-content: space-between; gap: 6px }
 .compact strong { font-weight: 480 }
-.compact summary:has(.node.running) strong, .branch strong { font-weight: 590 }
+.compact details:not([open]) > summary:has(.node.completed):not(:hover, :focus-visible) strong {
+  color: color-mix(in srgb, var(--muted) 82%, var(--ink));
+  font-weight: 400;
+}
+.compact summary:has(.node:is(.running, .waiting, .failed)) strong, .branch strong { font-weight: 590 }
 .compact .meta { flex: none; margin: 0; font-size: 11px }
 .compact .meta i { display: none }
 .compact .meta span:not(.failed, .waiting, .interrupted, .unknown),
 .compact .skill .meta span.unknown, .compact .plugin .meta span.unknown {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
-.compact .meta span.running ~ time { color: var(--blue) }
-.compact .arrow { margin-top: 0 }
+.compact .meta :is(.failed, .waiting) { font-weight: 560 }
+.compact .meta span.running ~ time { color: var(--blue); font-weight: 550 }
+.compact .arrow { margin-top: 0; color: var(--muted) }
+/* Preserve column widths and accessible timing text when the pointer leaves. */
+@media (hover: hover) and (pointer: fine) {
+  .compact details:not([open]) > summary:not(:hover, :focus-visible) :is(.arrow, .sub-ms) { opacity: 0 }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .compact :is(.arrow, .sub-ms) { transition: opacity 100ms }
+}
 .compact .offset { display: none; font-size: 11px; color: var(--muted); font-weight: 400 }
-.compact .tool > .branch .node { color: var(--green) }
 .compact .tool > .branch strong { font-weight: 480 }
 .compact .tool > .branch .group-count {
   padding: 1px 7px; border-radius: 10px; background: var(--soft); white-space: nowrap;
 }
 .compact .tool.group > ol .row strong { color: var(--muted); font-size: 12px }
-.compact summary:has(.node.running), .compact summary:has(.node.waiting) {
-  background: color-mix(in srgb, var(--blue) 5%, var(--page));
-}
+.compact summary:has(.node.failed) { background: color-mix(in srgb, var(--red) 5%, var(--page)) }
+.compact summary:has(.node.running) { background: color-mix(in srgb, var(--blue) 7%, var(--page)) }
 .compact summary:has(.node.waiting) { background: color-mix(in srgb, var(--amber) 6%, var(--page)) }
 .compact .meta time { white-space: nowrap }
 .compact .detail { padding-left: calc(var(--pad) + 28px) }

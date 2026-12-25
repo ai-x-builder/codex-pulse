@@ -46,6 +46,7 @@ const TimelineEvent = memo(function TimelineEvent({ entry, badge, detailed, star
   const name = headline(item, detailed, badge)
   const timing = item.durationMs != null ? duration(item.durationMs) :
     now != null && now >= item.at ? elapsed(now - item.at) : undefined
+  const quietTiming = !detailed && item.status === 'completed' && item.durationMs === 0
   const status = eventStatus(item)
   return <details>
     <summary title={name + ' · ' + status}>
@@ -56,7 +57,7 @@ const TimelineEvent = memo(function TimelineEvent({ entry, badge, detailed, star
         <span className="meta">
           {detailed && !badge && <>{kinds[item.kind]}<i/></>}
           <span className={item.status}>{status}</span>
-          {timing && <><i/><time title={stamp}>{timing}</time></>}
+          {timing && <><i/><time className={quietTiming ? 'sub-ms' : undefined} title={stamp}>{timing}</time></>}
         </span>
       </span>
       {detailed && <time title={stamp}>{relative}</time>}

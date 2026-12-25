@@ -813,6 +813,41 @@ test('successful repeats stay expandable while polling and never hide a failure 
   assert.deepEqual(p.errors, [])
 })
 
+test('compact reveals short successful timings and row arrows on hover, focus and expansion', async t => {
+  const p = await panel(t)
+  const f = p.frame
+  await p.page.emulateMedia({ reducedMotion: 'reduce' })
+  await p.enter(snapshot('alpha', [
+    event(1, { title: 'Shell · ls', durationMs: 1 }),
+    event(2, { title: 'Shell · cat', durationMs: 0 }),
+    event(3, { title: 'Shell · git', status: 'failed', durationMs: 0 }),
+    event(4, { action: 'Edit files' }), event(5, { action: 'Edit files' }),
+  ]))
+  const row = f.locator('summary').filter({ hasText: 'Shell · cat' })
+  const opacity = (elements = row.locator('.meta time, .arrow')) =>
+    elements.evaluateAll(els => els.map(el => getComputedStyle(el).opacity))
+  await row.waitFor()
+  assert.equal(await row.locator('.meta time').innerText(), '<1 ms')
+  assert.deepEqual(await opacity(), ['0', '0'])
+  assert.deepEqual(await opacity(f.locator('summary .meta time')), ['1', '0', '1'])
+  assert.deepEqual(await opacity(f.locator('.branch > svg')), ['1'])
+  const bounds = await row.boundingBox()
+  await row.hover()
+  assert.deepEqual(await opacity(), ['1', '1'])
+  assert.deepEqual(await row.boundingBox(), bounds)
+  await f.locator('header').hover()
+  assert.deepEqual(await opacity(), ['0', '0'])
+  await f.locator('summary').first().press('Tab')
+  assert.deepEqual(await opacity(), ['1', '1'])
+  await row.press('Enter')
+  await row.press('Tab')
+  assert.deepEqual(await opacity(), ['1', '1'])
+  await row.press('Enter')
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  assert.deepEqual(await opacity(), ['1', '1'])
+  assert.deepEqual(p.errors, [])
+})
+
 test('compact timestamps use wide space and collapse on narrow screens with long titles', async t => {
   const p = await panel(t, undefined, true)
   const f = p.frame
@@ -843,7 +878,7 @@ test('compact timestamps use wide space and collapse on narrow screens with long
   assert.equal(await f.locator('li.tool.group').count(), 2)
   assert.equal(await f.locator('summary .offset').first().isVisible(), true)
   assert.deepEqual(await f.locator('li.tool.group .offset').allInnerTexts(), ['+00:23', '+00:35'])
-  await f.getByText('<1 ms', { exact: true }).waitFor()
+  assert.equal(await f.getByText('<1 ms', { exact: true }).evaluate(el => getComputedStyle(el).opacity), '0')
   const fits = async () => assert.ok(await f.locator('main,nav,.scroll,.branch,summary').evaluateAll(
     els => els.every(el => el.scrollWidth <= el.clientWidth)))
   await fits()
