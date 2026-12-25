@@ -1,16 +1,16 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown, BookOpen, Bot, Check, ChevronDown, ChevronRight, CircleDashed, CircleDot,
-  CirclePause, Clock3, Flag, Minus, SquareTerminal, X,
+  CirclePause, Clock3, Flag, Minus, Plug, SquareTerminal, X,
 } from 'lucide-react'
 import type { Kind, PulseEvent } from '../../shared/protocol'
 import { clock, duration, elapsed, statuses } from '../format'
 import { headline, type Entry, type Row } from '../projection'
 
 const kinds: Record<Kind, string> = {
-  skill: 'Skill', tool: 'Tool', agent: 'Subagent', turn: 'Turn', system: 'System',
+  skill: 'Skill', plugin: 'Plugin', tool: 'Tool', agent: 'Subagent', turn: 'Turn', system: 'System',
 }
-const icons = { skill: BookOpen, tool: SquareTerminal, agent: Bot, turn: Flag, system: CircleDashed }
+const icons = { skill: BookOpen, plugin: Plug, tool: SquareTerminal, agent: Bot, turn: Flag, system: CircleDashed }
 const markers = {
   running: CircleDot, waiting: CirclePause, interrupted: Minus, unknown: CircleDashed, completed: Check, failed: X,
 }
@@ -19,7 +19,7 @@ function eventStatus(item: PulseEvent) {
   if (item.status === 'failed' || item.status === 'interrupted' || item.status === 'waiting') return statuses[item.status]
   switch (item.phase) {
     case 'turnStart': return 'Started'
-    case 'skillSelected': return 'Selected'
+    case 'pluginSelected': case 'skillSelected': return 'Selected'
     case 'skillReadRequested': return 'Unconfirmed'
     case 'skillReadConfirmed': return 'Read'
     case 'skillScript': return item.status === 'completed' ? 'Script completed' : statuses[item.status]
@@ -34,7 +34,7 @@ const TimelineEvent = memo(function TimelineEvent({ entry, detailed, start, now 
   const Icon = detailed ? icons[item.kind] : markers[item.status]
   const stamp = clock.format(item.at)
   const relative = start != null && item.at >= start ? '+' + elapsed(item.at - start) : stamp
-  const name = detailed ? item.title : headline(item)
+  const name = headline(item, detailed)
   const timing = item.durationMs != null ? duration(item.durationMs) :
     now != null && now >= item.at ? elapsed(now - item.at) : undefined
   const status = eventStatus(item)
@@ -58,7 +58,8 @@ const TimelineEvent = memo(function TimelineEvent({ entry, detailed, start, now 
       <div>{item.action ? (detailed ? item.action : item.title) : kinds[item.kind]} · {item.evidence || 'Local session log'}</div>
       {item.kind === 'tool' && item.status === 'unknown' && <p>The log does not confirm the outcome of this call.</p>}
       {item.wrapper && item.action !== 'Run script' && <p>This status describes the wrapper script. Inner operations can have separate results.</p>}
-      {via && <div>Via {via.title} · {statuses[via.status]}{via.durationMs != null && ' · ' + duration(via.durationMs)}</div>}
+      {via && <div>Via {headline(via, true)} · {statuses[via.status]}{via.durationMs != null && ' · ' + duration(via.durationMs)}</div>}
+      {item.phase === 'pluginSelected' && <p>Selection alone does not confirm that the plugin ran.</p>}
       {item.kind === 'skill' && <p>Reading the instructions alone does not confirm that the skill finished.</p>}
     </div>
   </details>

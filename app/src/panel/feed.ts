@@ -28,16 +28,19 @@ const reply: z.ZodType<PulseResult> = z.discriminatedUnion('ok', [
     })),
     events: z.array(z.object({
       id: z.string(), turnId: z.string(), at: timestamp, title: z.string(), status,
-      kind: z.enum(['turn', 'tool', 'skill', 'agent', 'system']),
+      kind: z.enum(['turn', 'tool', 'skill', 'plugin', 'agent', 'system']),
       phase: z.enum(eventPhases).optional(),
       evidence: z.string().optional(), durationMs: z.number().nonnegative().optional(),
-      action: action.optional(), wrapper: z.literal(true).optional(),
+      action: action.optional(), wrapper: z.literal(true).optional(), observation: z.literal(true).optional(),
       family: z.enum(['shell', 'mcp']).optional(),
       parentId: z.string().regex(/^e\d+$/).optional(), agentId: z.string().regex(/^a\d+$/).optional(),
       skillName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/).optional(),
+      pluginName: z.string().regex(/^[a-zA-Z][a-zA-Z0-9._-]{0,47}$/).optional(),
       plan: z.object({ completed: z.int().nonnegative(), total: z.int().positive() })
         .refine(plan => plan.completed <= plan.total).optional(),
-    })),
+    }).refine(e => !e.observation || (e.kind === 'skill' && !!e.parentId &&
+      (e.phase === 'skillReadRequested' || e.phase === 'skillReadConfirmed')))
+      .refine(e => e.kind === 'plugin' ? e.phase === 'pluginSelected' && !!e.pluginName : e.phase !== 'pluginSelected')),
   }),
   z.object({
     ok: z.literal(false), retryable: z.boolean(),

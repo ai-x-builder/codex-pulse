@@ -122,6 +122,14 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
     row('response_item', { type: 'function_call_output', call_id: 'A', output: 'Exit code: 0' }) +
     row('event_msg', { type: 'task_complete', turn_id: 'first' }) +
     row('event_msg', { type: 'task_started', turn_id: 'second' }) +
+    row('event_msg', { type: 'item_completed', item: { type: 'UserMessage', content: [
+      { type: 'mention', path: 'plugin://docs@secret-marker', name: 'secret-marker' },
+    ] } }) +
+    row('event_msg', { type: 'item_completed', item: { type: 'CommandExecution', id: 'B',
+      command: ['/bin/zsh', '-lc', 'cat /secret-marker/plugins/docs/skills/check/SKILL.md /skills/lint/SKILL.md'],
+      exit_code: 0 } }) +
+    row('event_msg', { type: 'item_completed', item: { type: 'McpToolCall', id: 'C', server: 'docs',
+      tool: 'lookup', pluginId: 'docs@secret-marker', status: 'completed' } }) +
     row('response_item', { type: 'function_call_output', namespace: 'agent', name: 'mcp_app_state', output: 'secret-marker' }))
   const call = await p.next('tools/call')
   assert.equal(call.params.name, 'get_pulse_updates')
@@ -133,7 +141,17 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   await turns.locator('option').filter({ hasText: 'Turn 2 · Running (latest)' }).waitFor({ state: 'attached' })
   assert.equal(await turns.locator('option').count(), 2)
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown|secret-marker/i)
-  assert.equal(await p.frame.locator('li').count(), 1)
+  assert.doesNotMatch(JSON.stringify(result._meta), /secret-marker/)
+  assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '2 completed')
+  await p.frame.getByRole('button', { name: 'Plugins' }).click()
+  assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
+    'docs · Selected by user', 'docs:check · Instructions read', 'docs · MCP · lookup',
+  ])
+  await p.frame.getByRole('button', { name: 'Skills' }).click()
+  assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
+    'docs:check · Instructions read', 'lint · Instructions read',
+  ])
+  await p.frame.getByRole('button', { name: 'All', exact: true }).click()
   await turns.selectOption('t1')
   await p.frame.locator('ol').getByText('Turn completed').waitFor()
   assert.equal(await p.frame.locator('li').count(), 3)
@@ -188,7 +206,7 @@ test('English controls and durations, with evidence labels independent of event 
   assert.ok(await f.getByLabel('Turn duration').isVisible())
   const filters = f.getByRole('navigation', { name: 'Filter events' })
   assert.deepEqual((await filters.getByRole('button').allInnerTexts()).map(label => label.replace(/\s+/g, '')), [
-    'All', 'Skills', 'Tools', 'Subagents', 'Issues2',
+    'All', 'Skills', 'Plugins', 'Tools', 'Subagents', 'Issues2',
   ])
   await filters.getByRole('button', { name: 'Subagents' }).click()
   assert.equal(await f.locator('ol li').count(), 1)
@@ -196,6 +214,51 @@ test('English controls and durations, with evidence labels independent of event 
   await filters.getByRole('button', { name: 'Tools' }).click()
   await f.getByText('No events match this filter.', { exact: true }).waitFor()
   assert.doesNotMatch(await f.locator('main').innerHTML(), /\p{Script=Han}/u)
+  assert.deepEqual(p.errors, [])
+})
+
+test('plugin sources are visible in both modes and filter independently of event kind', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const button = (name: string) => f.getByRole('button', { name, exact: true })
+  const titles = () => f.locator('summary strong').allInnerTexts()
+  const read = { kind: 'skill', skillName: 'check', title: 'check · Instructions read', phase: 'skillReadConfirmed' } as const
+  await p.enter(snapshot('alpha', [
+    event(1, { kind: 'plugin', pluginName: 'docs', phase: 'pluginSelected', title: 'Selected by user',
+      status: 'unknown', durationMs: undefined }),
+    event(2, { title: 'Shell · cat', action: 'Read files', family: 'shell' }),
+    event(3, { ...read, pluginName: 'docs', observation: true, parentId: 'e2' }),
+    event(4, { ...read, pluginName: 'review', observation: true, parentId: 'e2' }),
+    event(5, read),
+    event(6, { title: 'MCP · search_api_reference', pluginName: 'documentation-service',
+      family: 'mcp', wrapper: true, status: 'failed' }),
+  ]))
+  await f.locator('.recent').getByText('documentation-service · MCP · search_api_reference').waitFor()
+  const counts = f.getByLabel('Activity counts').locator('span')
+  const selection = 'docs · Selected by user'
+  const skills = ['docs:check · Instructions read', 'review:check · Instructions read']
+  const tool = 'documentation-service · MCP · search_api_reference'
+  assert.deepEqual(await titles(), [selection, 'Read files', ...skills, read.title, tool])
+  await button('Plugins').click()
+  assert.deepEqual(await titles(), [selection, ...skills, tool])
+  await f.locator('li.plugin summary').click()
+  await f.getByText('Selection alone does not confirm that the plugin ran.').waitFor()
+  assert.equal(await f.locator('li.plugin .meta span').innerText(), 'Selected')
+  await p.page.setViewportSize({ width: 266, height: 610 })
+  const fits = async () => assert.ok(await f.locator('main,nav,.scroll,summary').evaluateAll(
+    els => els.every(el => el.scrollWidth <= el.clientWidth)))
+  await fits()
+  await button('Skills').click()
+  assert.deepEqual(await titles(), [...skills, read.title])
+  await button('Tools').click()
+  assert.deepEqual(await titles(), ['Read files', tool])
+  await button('Switch to detailed view').click()
+  await button('Plugins').click()
+  assert.deepEqual(await titles(), [selection, ...skills, tool])
+  await f.locator('li.tool summary').click()
+  await f.getByText(/This status describes the wrapper script/).waitFor()
+  await fits()
+  assert.deepEqual(await counts.allInnerTexts(), ['2 completed', '1 failed'])
   assert.deepEqual(p.errors, [])
 })
 
@@ -643,6 +706,12 @@ test('invalid semantic labels and impossible plans never render', async t => {
   ]) })
   await p.frame.getByText(/Unexpected response/).waitFor()
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /private-marker/)
+  for (const invalid of [{ pluginName: '/private-marker' }, { observation: true }] as const) {
+    await p.send(input)
+    await p.send({ id: await p.reopen(), result: snapshot('alpha', [event(1, { title: 'private-marker', ...invalid })]) })
+    await p.frame.getByText(/Unexpected response/).waitFor()
+    assert.doesNotMatch(await p.frame.locator('main').innerText(), /private-marker/)
+  }
   assert.deepEqual(p.errors, [])
 })
 

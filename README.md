@@ -37,7 +37,9 @@ Pulse loads the thread's history and checks for updates about once a second whil
 - **Compact** labels common actions such as **Inspect workspace** and **Check types and run tests**. Two consecutive successful file edits collapse into **Edit files · 2 edits**. Other repeated actions group after three successful calls. Expand any group for individual timings or use **Detailed** for the full sequence.
 - **Unknown** means that the log does not establish the outcome. Pulse filters out Codex app notifications and keeps genuine unconfirmed calls visible. Failed, waiting, interrupted, running, and unconfirmed tool calls stay separate.
 - In **Compact**, wider panels show the offset from the start of the turn on the left and the duration on the right. On narrow panels, expand a row for both times and the underlying tool.
-- Expand **Subagents** to see separate timers and follow-up runs. The group counts each agent once, using its latest run. A skill's **Instructions read** label confirms only the read.
+- **Skills** shows selections, instruction reads and related scripts. **Read requested** means the log lacks confirmation for that file. **Instructions read** confirms only the read. One command can list several skills while counting as one operation.
+- **Plugins** shows structured plugin selections, plugin skills such as `docs:check`, and tools with a known plugin or app source. The same activity can appear under **Skills** or **Tools**. Selecting a plugin does not establish that it ran.
+- Expand **Subagents** to see separate timers and follow-up runs. The group counts each agent once, using its latest run.
 - Select **Issues** to see failed, interrupted, and waiting events, even inside collapsed groups. Switching views or filtering leaves the overview counts unchanged.
 - Scroll up or use **Turn** to review history. **Jump to latest** moves to the newest event in the selected turn. **Follow latest** switches to the current turn and clears the filter.
 - Pause updates or close the panel at any time. Reopen it to catch up.
@@ -67,6 +69,7 @@ To uninstall, close the panel and run `codex plugin remove codex-pulse@pulse-loc
 - If **Pulse is missing**, check `codex plugin list --marketplace pulse-local`. If Pulse is enabled, let running tasks finish before restarting the desktop app.
 - If **the server fails to start**, check `codex mcp list`. The `pulse` server should run Node.js with a path ending in `dist/server.mjs`.
 - If **the timeline is empty**, select **(latest)** and **All**, then resume updates. If Codex reports a thread ID error, reopen Pulse in that local conversation.
+- If **a skill or plugin is missing**, check whether the parent thread recorded a selection or call. Pulse ignores names in chat text, does not follow child logs and cannot identify every dynamic script. An MCP tool without a known plugin source appears under **Tools**.
 - If **the previous UI is still visible** after an update, check the footer once Pulse connects. Version 0.1.0 has no version label. If the label is missing or differs from the installed version, let active tasks finish before restarting the desktop app.
 
 </details>

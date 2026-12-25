@@ -1,5 +1,7 @@
 import type { Action, Status } from '../../shared/protocol.js'
 import { commandKey, wrapperCommands } from './commands.js'
+import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
+import { parsedReads, shellReads, type Read } from './skill-reads.js'
 import { classify, classifyCompound, parsedAction } from './semantics.js'
 
 export type Fields = Record<string, unknown>
@@ -25,15 +27,6 @@ export function duration(p: Fields) {
     ?? (sec != null && ns != null ? ms(sec * 1000 + Math.floor(ns / 1e6)) : undefined)
 }
 
-// Only short identifiers from typed fields may leave this module. Never use
-// error messages, command parameters, text summaries or generic display names.
-export function label(v: unknown) {
-  if (typeof v !== 'string' || !/^[a-zA-Z][a-zA-Z0-9._:-]{0,47}$/.test(v)) return ''
-  if (/^(sk[-_]|gh[pousr]_|github_pat_|AKIA|xox[bpar]-)|[\da-f]{8}-[\da-f]{4}-|[\da-f]{20}|[\w]{32}/i.test(v)) return ''
-  if (/^[A-Z]+_[A-Z0-9_]+$|^eyJ[\w-]+\./.test(v)) return ''
-  return v
-}
-
 function parse(v: unknown): Fields {
   if (typeof v !== 'string') return fields(v)
   if (v.length > 512 * 1024 || !v.trimStart().startsWith('{')) return {}
@@ -51,7 +44,7 @@ export function status(v: unknown): Status {
   }
 }
 
-export type Skill = { name: string, action: 'read' | 'script', via: string }
+export type Skill = Read & { action: 'read' | 'script' }
 export type Tool = {
   title: string
   family?: 'shell' | 'mcp'
@@ -59,39 +52,18 @@ export type Tool = {
   signature?: string
   invocation?: ReturnType<typeof wrapperCommands>
   skill?: Skill
+  pluginName?: string
+  reads?: Read[]
+  allRequired?: boolean
   ignore?: boolean
   execution?: 'process' | 'script' | 'wait'
   waitCell?: string
   pollProcess?: string
 }
 
-export function skillName(v: unknown) {
-  return label(key(v).replace(/@[a-f0-9]{6,64}$/i, ''))
-}
-
 function read(args: Fields, via: string): Skill | undefined {
   if (args.resource != null && args.resource !== 'SKILL.md') return
-  return { name: skillName(args.package ?? args.name), action: 'read', via }
-}
-
-// Only recognize one direct invocation, with a literal package and no
-// arbitrary control flow. In particular, a quoted example isn't an invocation.
-function wrapper(code: unknown): Skill | undefined {
-  if (typeof code !== 'string' || code.length > 1024) return
-  const statements = code.trim().replace(/\s+/g, ' ').replace(/;$/, '').split(/ *; */)
-  let expr = statements[0]
-  const binding = /^(?:const|let|var) (\w+) ?= ?/.exec(expr)
-  if (statements.length > 2) return
-  if (statements.length === 2) {
-    const print = /^text\((\w+)(?:\.contents)?\)$/.exec(statements[1])
-    if (!binding || !print || binding[1] !== print[1]) return
-  }
-  if (binding) expr = expr.slice(binding[0].length)
-  else if (expr.startsWith('text(') && expr.endsWith(')')) expr = expr.slice(5, -1).trim()
-  if (expr.startsWith('(') && expr.endsWith(').contents')) expr = expr.slice(1, -10).trim()
-  const literal = /^await tools\.skills(?:__|\.)read\( ?\{ ?(?:"package"|'package'|package) ?: ?(["'])([\w.:@-]+)\1 ?(?:, ?(?:"resource"|'resource'|resource) ?: ?(["'])SKILL\.md\3 ?)?\} ?\)$/
-  const match = literal.exec(expr)
-  if (match) return read({ package: match[2] }, 'tools.skills__read')
+  return { ...skillIdentity(args.package ?? args.name), action: 'read', via }
 }
 
 const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd cd npm npx pnpm yarn bun deno ' +
@@ -99,9 +71,7 @@ const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd
   'python python3 node ruby java go cargo rustc swift swiftc xcodebuild xcrun make cmake gradle mvn ' +
   'sh bash zsh fish curl wget tar zip unzip mkdir cp mv rm chmod wc sort jq diff echo printf').split(' '))
 
-function shell(command: unknown): Tool {
-  // Refuse composite commands for skill attestation. A successful pipeline
-  // or a successful later command doesn't prove that SKILL.md was read.
+function shell(command: unknown, cwd?: unknown): Tool {
   const argv = Array.isArray(command) ? command : []
   const line = typeof command === 'string' ? command :
     /(?:^|\/)(?:ba|z)?sh$/.test(key(argv[0])) && /^-[a-z]*c$/.test(key(argv[1])) ? argv[2] : undefined
@@ -113,24 +83,27 @@ function shell(command: unknown): Tool {
   const parts = simple ? text.split(/\s+/) : argv
   const program = key(parts[0]).split('/').pop() ?? ''
   const title = programs.has(program) ? 'Shell · ' + program : 'Shell'
+  const reads = shellReads(line, argv, cwd)
+  if (reads?.single) return { title, signature, skill: { ...reads.single, action: 'read' } }
   if (simple && /[;&|<>\n`$()\\#*?]/.test(text)) {
-    return { title, signature, action: classifyCompound(text) }
+    return { title, signature, action: classifyCompound(text), ...reads }
   }
   const operand = (i: number) => key(parts[i]).replace(/^(['"])([^'"]+)\1$/, '$2')
-  let index = -1
-  if (program === 'cat') index = parts[1] === '--' ? 2 : 1
-  if (program === 'head' || program === 'tail') index = parts[1] === '-n' && /^[1-9]\d*$/.test(key(parts[2])) ? 3 : 1
-  if (program === 'sed' && parts[1] === '-n' && /^\d+(,\d+)?p$/.test(operand(2))) index = 3
-  if (index > 0 && parts.length === index + 1 && /(?:^|\/)SKILL\.md$/.test(operand(index))) {
-    const name = skillName(operand(index).match(/(?:^|\/)skills\/(?:\.system\/)?([^/]+)\/SKILL\.md$/)?.[1])
-    return { title, signature, skill: { name, action: 'read', via: program + ' SKILL.md' } }
-  }
   const file = operand(['python', 'python3', 'node', 'ruby', 'bash', 'sh', 'zsh'].includes(program) ? 1 : 0)
-  const script = file.match(/(?:^|\/)skills\/(?:\.system\/)?([^/]+)\/scripts\/[\w.-]+$/)
-  if (script && !file.includes('..')) {
-    return { title, signature, skill: { name: skillName(script[1]), action: 'script', via: 'Skill scripts' } }
-  }
-  return { title, signature, action: classify(parts) }
+  const script = /\/scripts\/[\w.-]+$/.test(file) && !file.includes('..') && skillPath(file)
+  if (script) return { title, signature, skill: { ...script, action: 'script', via: 'Skill scripts' } }
+  return { title, signature, action: classify(parts), ...reads }
+}
+
+function mcpTool(server: string, method: string, pluginId: unknown): Tool {
+  // Only the codex_apps namespace encodes a connector in the method.
+  // For ordinary servers the plugin id must come from the host record.
+  const app = server === 'codex_apps' ? /^([\w-]+?)__(.+)$/.exec(method) : null
+  const plugin = pluginName(pluginId ?? app?.[1])
+  const title = ['MCP', plugin && (server === plugin || app) ? '' : label(server), label(app?.[2] ?? method)]
+    .filter(Boolean).join(' · ')
+  const action = server === 'cua_repl' && method === 'js' ? 'Computer use' : undefined
+  return { title, family: 'mcp', action, ...(plugin && { pluginName: plugin }) }
 }
 
 // App notifications can be standalone named outputs with no request, call
@@ -145,7 +118,7 @@ export function identify(p: Fields, type: string): Tool | undefined {
   const tool = key(p.name ?? p.tool ?? invocation.tool)
   const namespace = key(p.namespace)
   const name = namespace && !tool.includes('.') ? namespace + '.' + tool : tool
-  const mcp = tool.match(/^mcp__(.+)__(.+)$/) ?? name.match(/^mcp__([\w-]+)\.([\w-]+)$/)
+  const mcp = name.match(/^mcp__([\w-]+)\.([\w-]+)$/) ?? tool.match(/^mcp__([\w-]+?)__(.+)$/)
   const server = key(p.server ?? invocation.server ?? mcp?.[1])
   const method = mcp?.[2] ?? tool
   if (!server && noticeRecords.has(type) && (p.namespace == null || p.namespace === '' || p.namespace === 'agent')
@@ -157,18 +130,21 @@ export function identify(p: Fields, type: string): Tool | undefined {
     return { title: '', ignore: true }
   }
   const args = parse(p.arguments ?? invocation.arguments)
+  const pluginId = p.pluginId ?? p.plugin_id ?? invocation.pluginId ?? invocation.plugin_id
   if (['skills.read', 'skills__read'].includes(name) || (server === 'skills' && method === 'read')) {
-    return { title: 'skills.read', skill: read(args, 'skills.read') }
+    return { title: 'skills.read', skill: read(args, 'skills.read'), pluginName: pluginName(pluginId) }
   }
   if (server || type.startsWith('mcptoolcall')) {
-    const title = ['MCP', label(server), label(method)].filter(Boolean).join(' · ')
-    return { title, family: 'mcp', action: server === 'cua_repl' && method === 'js' ? 'Computer use' : undefined }
+    return mcpTool(server, method, pluginId)
   }
   if (['exec_command', 'shell', 'shell_command', 'functions.exec_command'].includes(name)
     || ['commandexecution', 'localshellcall', 'execcommandbegin', 'execcommandend'].includes(type)) {
-    const summary = shell(p.command ?? fields(p.action).command ?? args.cmd ?? args.command)
+    const command = p.command ?? fields(p.action).command ?? args.cmd ?? args.command
+    const summary = shell(command, p.cwd ?? args.workdir ?? args.cwd)
     if (type === 'commandexecution' && !summary.skill) {
-      summary.action ??= parsedAction(p.parsed_cmd ?? p.parsedCmd)
+      const records = p.parsed_cmd ?? p.parsedCmd
+      summary.action ??= parsedAction(records)
+      if (command == null) summary.reads = parsedReads(records)
     }
     return { ...summary, family: 'shell', execution: 'process' }
   }
@@ -184,9 +160,28 @@ export function identify(p: Fields, type: string): Tool | undefined {
   if (type.startsWith('toolsearch')) return { title: 'Tool search' }
   if (name === 'functions.exec' || ['exec', 'code_mode'].includes(name)) {
     const code = p.input ?? args.code ?? p.arguments
-    const parsed = wrapperCommands(code, line => shell(line).action)
+    const requested: Read[] = []
+    const parsed = wrapperCommands(code, (line, workdir) => {
+      const summary = shell(line, workdir)
+      if (summary.skill?.action === 'read') requested.push(summary.skill)
+      if (summary.reads) requested.push(...summary.reads)
+      return summary.action
+    })
+    if (parsed?.mcp) {
+      const inner = identify({ name: parsed.mcp }, 'functioncall')
+      if (inner?.ignore) return inner
+      if (inner?.family === 'mcp') {
+        return { ...inner, title: 'Script · ' + inner.title, action: undefined, execution: 'script' }
+      }
+    }
+    if (parsed?.reads) {
+      const reads = parsed.reads.map(args => read(args, 'tools.skills__read')!)
+      return { title: 'functions.exec', execution: 'script',
+        ...(reads.length === 1 ? { skill: reads[0] } : { reads, action: 'Run script' }) }
+    }
     const invocation = parsed?.commands.length ? parsed : undefined
-    return { title: 'functions.exec', execution: 'script', invocation, skill: wrapper(code),
+    return { title: 'functions.exec', execution: 'script', invocation,
+      reads: invocation && requested.length ? requested.slice(0, 16) : undefined,
       action: invocation ? 'Run script' : parsed?.action ?? 'Run script' }
   }
   if (name === 'wait' || name === 'functions.wait') {

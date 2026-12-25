@@ -32,7 +32,8 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
     ...(index === 1 ? { call_id: 'fixture-notice' } : {}), output: 'synthetic-private-notice',
   })) })
   const text = { type: 'text', text: 'synthetic-private-input' }
-  await call('turn/start', { threadId, input: [text, { type: 'skill', name: 'probe', path }] })
+  const mention = { type: 'mention', name: 'synthetic-private-display', path: 'plugin://sample@synthetic-private-market' }
+  await call('turn/start', { threadId, input: [text, mention, { type: 'skill', name: 'probe', path }] })
   await waitFor('parent and child streams', () => model.held.length === 2)
   const { data } = await call('mcpServerStatus/list', { threadId })
   const server = data.find(s => s.tools.open_pulse).name
@@ -61,6 +62,8 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   assert.ok(!first.events.some(e => e.title.startsWith('agent.mcp_app_')), 'Host notice leaked into the timeline')
   assert.equal(first.turns.length, 1, 'An output-only notice created a phantom turn')
   console.log('✓ Standalone host outputs with and without call IDs add no rows or turns')
+  const plugins = first.events.filter(e => e.pluginName)
+  assert.deepEqual(plugins.map(e => [e.pluginName, e.phase, e.status]), [['sample', 'pluginSelected', 'unknown']])
   const skills = first.events.filter(e => e.kind === 'skill')
   assert.equal(skills.length, 3)
   assert.equal(skills.filter(e => e.phase === 'skillSelected' && e.title === 'probe · Selected by user').length, 1)
@@ -82,7 +85,7 @@ await runExperiment(async ({ call, model, cwd, home, root }) => {
   const childView = await new Rollout(home, child.agentThreadId).read()
   assert.deepEqual(childView.turns.map(t => t.status), ['running'])
   assert.ok(!childView.events.some(e => ['skill', 'tool', 'agent'].includes(e.kind)))
-  console.log('✓ Skill selection, direct + wrapped reads, subagent start and inherited history isolation')
+  console.log('✓ Plugin and skill selection, direct + wrapped reads, subagent start and inherited history isolation')
 
   let cursor = first.cursor
   const observe = (label, match) => waitFor(label, async () => {

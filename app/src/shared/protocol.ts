@@ -1,6 +1,6 @@
 // Shared wire format. The only IDs in view data are local aliases.
 export type Status = 'running' | 'completed' | 'failed' | 'interrupted' | 'waiting' | 'unknown'
-export type Kind = 'turn' | 'tool' | 'skill' | 'agent' | 'system'
+export type Kind = 'turn' | 'tool' | 'skill' | 'plugin' | 'agent' | 'system'
 // These labels are the only operation names inferred from command arguments.
 export const actions = [
   'List files', 'Show working directory', 'Read file', 'Search code', 'Find files',
@@ -20,7 +20,7 @@ export type Action = typeof actions[number]
 // The panel uses these markers to distinguish a read from a completed skill,
 // and a start record from a completed turn, independently of the display text.
 export const eventPhases = [
-  'turnStart', 'skillSelected', 'skillReadRequested', 'skillReadConfirmed', 'skillScript',
+  'turnStart', 'pluginSelected', 'skillSelected', 'skillReadRequested', 'skillReadConfirmed', 'skillScript',
 ] as const
 export interface PulseEvent {
   id: string
@@ -37,6 +37,8 @@ export interface PulseEvent {
   wrapper?: true
   agentId?: string
   skillName?: string
+  pluginName?: string
+  observation?: true // A skill read within the parent operation, counted only at the parent.
   plan?: { completed: number, total: number }
   parentId?: string
 }

@@ -1,6 +1,6 @@
 import type { PulseEvent, Status } from '../shared/protocol'
 
-export type Filter = 'all' | 'skill' | 'tool' | 'agent' | 'issue'
+export type Filter = 'all' | 'skill' | 'plugin' | 'tool' | 'agent' | 'issue'
 export type Entry = {
   item: PulseEvent
   via?: PulseEvent
@@ -14,7 +14,30 @@ export type Row = {
 }
 
 const problem = ({ status }: PulseEvent) => ['failed', 'waiting', 'interrupted'].includes(status)
-export const headline = (item: PulseEvent) => item.action ?? item.title
+
+function withPlugin(item: PulseEvent, name: string) {
+  return item.pluginName ? item.pluginName + (item.kind === 'skill' ? ':' : ' · ') + name : name
+}
+
+export function headline(item: PulseEvent, detailed = false) {
+  return withPlugin(item, detailed ? item.title : item.action ?? item.title)
+}
+
+// A wrapper may describe the same read as a later command. Prefer the
+// command's evidence, including when it describes several skills.
+function distinctReads(events: PulseEvent[], byId: Map<string, PulseEvent>) {
+  if (!events.some(item => item.observation)) return events
+  const key = (id: string, item: PulseEvent) => JSON.stringify([item.turnId, id, item.pluginName, item.skillName])
+  const observed = new Set<string>()
+  for (const item of events) {
+    if (item.kind !== 'skill' || !item.skillName || !item.parentId) continue
+    const parent = byId.get(item.parentId)
+    if (!parent || parent.turnId !== item.turnId || (item.observation && parent.wrapper)) continue
+    const owner = item.observation ? parent.parentId && byId.get(parent.parentId) : parent
+    if (owner && owner.wrapper && owner.turnId === item.turnId) observed.add(key(owner.id, item))
+  }
+  return events.filter(item => !item.observation || !item.parentId || !observed.has(key(item.parentId, item)))
+}
 
 // Presentation is derived from the complete set of upserts for one turn.
 // Do not delete evidence when compacting. A failed wrapper is itself actionable.
@@ -22,13 +45,13 @@ export function project(events: PulseEvent[]) {
   const byId = new Map(events.map(item => [item.id, item]))
   const redundant = new Set<string>()
   const intervals = new Map<string, number>()
-  const entries = events.map(item => {
+  const entries = distinctReads(events, byId).map(item => {
     const entry: Entry = { item }
     const parent = item.parentId && byId.get(item.parentId)
-    if (parent && parent.wrapper && parent.turnId === item.turnId && parent.id !== item.id &&
+    if (parent && (parent.wrapper || item.observation) && parent.turnId === item.turnId && parent.id !== item.id &&
         !item.wrapper && (item.kind === 'tool' || item.kind === 'skill')) {
       entry.via = parent
-      if (parent.status === 'completed') redundant.add(parent.id)
+      if (!item.observation && parent.status === 'completed') redundant.add(parent.id)
     }
     if (item.kind === 'agent' && item.agentId) {
       entry.interval = (intervals.get(item.agentId) ?? 0) + 1
@@ -45,7 +68,7 @@ export function project(events: PulseEvent[]) {
   let issues = 0
   for (const { item } of compact) {
     if (problem(item)) issues++
-    if (item.kind === 'turn' || item.phase === 'skillSelected') continue
+    if (item.kind === 'turn' || item.observation || item.phase === 'skillSelected' || item.phase === 'pluginSelected') continue
     counts[item.status]++
     if (item.status === 'waiting' || (item.status === 'running' && active?.status !== 'waiting')) active = item
   }
@@ -60,10 +83,12 @@ type View = ReturnType<typeof project>
 function runKey(row: Row) {
   const { item } = row.entry
   if (row.children || item.kind !== 'tool' || item.status !== 'completed') return
-  if (item.action === 'Edit files' && !item.wrapper) return 'edits'
-  if ((item.wrapper && (!item.action || item.action === 'Run script')) ||
-      (item.family === 'shell' && !item.action)) return 'scripts'
-  return JSON.stringify([item.family, item.action, item.title])
+  if (!item.pluginName) {
+    if (item.action === 'Edit files' && !item.wrapper) return 'edits'
+    if ((item.wrapper && (item.action === 'Run script' || (!item.action && item.family !== 'mcp'))) ||
+        (item.family === 'shell' && !item.action)) return 'scripts'
+  }
+  return JSON.stringify([item.pluginName, item.family, item.action, item.title, item.wrapper])
 }
 
 function collapseRuns(rows: Row[], position: Map<Entry, number>) {
@@ -118,7 +143,8 @@ function group(rows: Row[], kind: 'agent' | 'skill', label: string): Row {
 export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
   const entries = detailed ? view.entries : view.compact
   const rows: Row[] = entries
-    .filter(({ item }) => filter === 'all' || (filter === 'issue' ? problem(item) : filter === item.kind))
+    .filter(({ item }) => filter === 'all' || filter === item.kind ||
+      (filter === 'plugin' && !!item.pluginName) || (filter === 'issue' && problem(item)))
     .map(entry => ({ id: entry.item.id, entry }))
   // Flat issue results make every failure directly reachable, even if its
   // parent is collapsed or excluded by the filter.
@@ -142,9 +168,10 @@ export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
       }
       agents.push(row)
     } else if (item.kind === 'skill' && item.skillName) {
-      const list = skills.get(item.skillName) ?? []
+      const name = withPlugin(item, item.skillName)
+      const list = skills.get(name) ?? []
       list.push(row)
-      skills.set(item.skillName, list)
+      skills.set(name, list)
     } else roots.push(row)
   }
   // The last page is sliced by root row. Order each branch by its newest

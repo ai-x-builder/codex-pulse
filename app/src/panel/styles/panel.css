@@ -51,7 +51,7 @@ select { position: absolute; inset: 0; width: 100%; opacity: 0 }
 .recent { font-size: 12px; margin-top: 5px }
 .recent > :first-child { flex: none; color: var(--muted) }
 nav {
-  display: flex; gap: clamp(8px, calc(18vw - 44px), 24px); padding: 0 var(--pad);
+  display: flex; flex-wrap: wrap; gap: 0 clamp(8px, calc(16vw - 40px), 24px); padding: 0 var(--pad);
   border-bottom: 1px solid var(--rule); overflow-x: auto; flex: none;
 }
 nav button {
@@ -85,10 +85,10 @@ summary:hover, details[open] { background: var(--hover) }
   color: var(--muted); background: var(--soft); width: 25px; height: 25px; border-radius: 50%;
   display: grid; place-items: center; margin-top: 1px;
 }
-.skill .node { color: var(--purple) }
+.skill .node, .plugin .node { color: var(--purple) }
 .agent .node { color: var(--blue) }
 .turn .node { color: var(--green) }
-.skill .node, .agent .node, .turn .node { background: color-mix(in srgb, currentColor 10%, var(--page)) }
+.skill .node, .plugin .node, .agent .node, .turn .node { background: color-mix(in srgb, currentColor 10%, var(--page)) }
 .row { padding-left: 3px }
 strong { display: block; font-weight: 550; line-height: 20px }
 .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; color: var(--muted); font-size: 11.5px; margin-top: 2px }
@@ -96,7 +96,8 @@ strong { display: block; font-weight: 550; line-height: 20px }
 summary time { color: var(--muted); font-size: 11px; line-height: 20px }
 .arrow { color: var(--faint); margin-top: 3px }
 details[open] .arrow { transform: rotate(90deg) }
-details[open] strong { white-space: normal; overflow-wrap: anywhere }
+details[open] strong, .skill summary strong { white-space: normal; overflow-wrap: anywhere }
+.skill summary strong { text-wrap: balance }
 .detail { font-size: 12px; padding: 0 var(--pad) 13px calc(var(--pad) + 35px); color: var(--muted); overflow-wrap: anywhere }
 .detail p { margin-top: 4px }
 footer { padding: 8px var(--pad); border-top: 1px solid var(--rule); color: var(--muted); font-size: 11px; flex-wrap: wrap }
@@ -113,13 +114,10 @@ footer .phase { font-size: inherit }
   .subtitle { display: none }
   footer.line { gap: 5px; font-size: 10.5px }
   .version { padding-left: 5px }
-  nav { justify-content: space-between; gap: 7px }
+  nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 7px }
+  nav button { min-height: 30px }
   .line { gap: 6px }
   summary { gap: 4px }
-}
-@media (max-width: 280px) {
-  nav button, sup { font-size: 11px }
-  nav { gap: 5px }
 }
 @media (max-height: 370px) {
   .overview { padding-top: 6px; padding-bottom: 0 }
@@ -165,7 +163,7 @@ progress::-webkit-progress-value { background: var(--green); border-radius: 4px 
 .compact .meta { flex: none; margin: 0; font-size: 11px }
 .compact .meta i { display: none }
 .compact .meta span:not(.failed, .waiting, .interrupted, .unknown),
-.compact .skill .meta span.unknown {
+.compact .skill .meta span.unknown, .compact .plugin .meta span.unknown {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
 .compact .meta span.running ~ time { color: var(--blue) }

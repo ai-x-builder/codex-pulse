@@ -18,15 +18,26 @@ function literalText(node: Node) {
       node.tag.property.type === 'Identifier' && node.tag.property.name === 'raw') return node.quasi.quasis[0].value.raw
 }
 
+function constantText(node: Node, constants: Map<string, string>) {
+  return node.type === 'Identifier' ? constants.get(node.name) : literalText(node)
+}
+
 function directTool(expression: Node) {
   if (expression.type !== 'AwaitExpression') return
   const call = expression.argument
   if (call.type !== 'CallExpression' || call.optional || call.arguments.length !== 1) return
   const member = call.callee
   if (member.type !== 'MemberExpression' || member.computed || member.optional ||
-      member.object.type !== 'Identifier' || member.object.name !== 'tools' ||
       member.property.type !== 'Identifier') return
-  return { method: member.property.name, args: call.arguments[0] }
+  const receiver = member.object
+  if (receiver.type === 'Identifier' && receiver.name === 'tools') {
+    return { method: member.property.name, args: call.arguments[0] }
+  }
+  if (member.property.name === 'read' && receiver.type === 'MemberExpression' && !receiver.computed &&
+      !receiver.optional && receiver.object.type === 'Identifier' && receiver.object.name === 'tools' &&
+      receiver.property.type === 'Identifier' && receiver.property.name === 'skills') {
+    return { method: 'skills__read', args: call.arguments[0] }
+  }
 }
 
 function staticValue(node: Node, constants: Map<string, string>, depth = 0): boolean {
@@ -38,14 +49,7 @@ function staticValue(node: Node, constants: Map<string, string>, depth = 0): boo
   return node.type === 'Literal' || literalText(node) != null
 }
 
-// Only label direct, statically recognizable operations. These are script
-// descriptions, not evidence of a file change or of the inner tool's outcome.
-function scriptAction(method: string, args: Node, constants: Map<string, string>): Action | undefined {
-  if (method === 'apply_patch') {
-    const patch = args.type === 'Identifier' ? constants.get(args.name) : literalText(args)
-    if (patch?.trimStart().startsWith('*** Begin Patch') && patch.trimEnd().endsWith('*** End Patch')) return 'Apply patch'
-    return
-  }
+function staticProperties(args: Node, constants: Map<string, string>) {
   if (args.type !== 'ObjectExpression') return
   const keys = new Map<string, Node>()
   for (const prop of args.properties) {
@@ -54,6 +58,34 @@ function scriptAction(method: string, args: Node, constants: Map<string, string>
     if (!name || name === '__proto__' || keys.has(name) || !staticValue(prop.value, constants)) return
     keys.set(name, prop.value)
   }
+  return keys
+}
+
+type ReadRequest = { package: string, resource?: string }
+
+function readRequest(args: Node, constants: Map<string, string>): ReadRequest | undefined {
+  const keys = staticProperties(args, constants)
+  if (!keys || (keys.has('package') && keys.has('name'))) return
+  const target = keys.get('package') ?? keys.get('name')
+  if (!target) return
+  const name = constantText(target, constants)
+  if (!name || name.length > 256) return
+  const resource = keys.get('resource')
+  if (!resource) return { package: name }
+  const file = constantText(resource, constants)
+  if (file === 'SKILL.md') return { package: name, resource: file }
+}
+
+// Only label direct, statically recognizable operations. These are script
+// descriptions, not evidence of a file change or of the inner tool's outcome.
+function scriptAction(method: string, args: Node, constants: Map<string, string>): Action | undefined {
+  if (method === 'apply_patch') {
+    const patch = constantText(args, constants)
+    if (patch?.trimStart().startsWith('*** Begin Patch') && patch.trimEnd().endsWith('*** End Patch')) return 'Apply patch'
+    return
+  }
+  const keys = staticProperties(args, constants)
+  if (!keys) return
   if (method === 'view_image' && keys.has('path')) return 'Inspect image'
   if (method === 'skills__list') return 'List skills'
   if (method === 'clock__curr_time') return 'Check time'
@@ -71,27 +103,42 @@ function scriptAction(method: string, args: Node, constants: Map<string, string>
 function literalCommand(args: Node, constants: Map<string, string>) {
   if (args.type !== 'ObjectExpression') return
   let line: string | undefined
+  let workdir: string | undefined
   for (const prop of args.properties) {
     if (prop.type !== 'Property' || prop.kind !== 'init' || prop.computed || prop.method) return
     const name = prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? prop.key.value : null
     if (typeof name !== 'string' || name === '__proto__') return
     const value = prop.value
-    const text = value.type === 'Identifier' ? constants.get(value.name) : literalText(value)
+    const text = constantText(value, constants)
     if (value.type !== 'Literal' && text == null) return
     if (name === 'cmd') {
-      if (line !== undefined) return
-      if (text == null) return
+      if (line !== undefined || text == null) return
       line = text
+    } else if (name === 'workdir') {
+      if (workdir !== undefined || text == null) return
+      workdir = text
     }
   }
-  return line
+  if (line) return { line, workdir }
+}
+
+type Invocation = {
+  commands: string[]
+  directOutput: boolean
+  action?: Action
+  reads?: ReadRequest[]
+  mcp?: string
 }
 
 // Recognize straight-line calls only. Never run code or search through strings,
-// callbacks, branches or arbitrary JS for a possible command.
-export function wrapperCommands(code: unknown, describe: (line: string) => Action | undefined) {
+// callbacks, branches or arbitrary JS for a possible command. Discard observations
+// if the complete wrapper is not recognized.
+export function wrapperCommands(code: unknown,
+  describe: (line: string, workdir?: string) => Action | undefined): Invocation | undefined {
   if (typeof code !== 'string' || code.length > 24_576 || !code.includes('tools')) return
   const commands: string[] = []
+  const reads: ReadRequest[] = []
+  let mcp: string | undefined
   let directOutput = false
   let action: Action | undefined
   try {
@@ -102,6 +149,7 @@ export function wrapperCommands(code: unknown, describe: (line: string) => Actio
     const constants = new Map<string, string>()
     for (const statement of body) {
       let expr: Node
+      let printed = false
       if (statement.type === 'VariableDeclaration' && statement.declarations.length === 1) {
         const binding = statement.declarations[0]
         if (binding.id.type !== 'Identifier' || !binding.init || ['text', 'tools', 'String'].includes(binding.id.name)) return
@@ -117,19 +165,35 @@ export function wrapperCommands(code: unknown, describe: (line: string) => Actio
         if (expr.type === 'CallExpression' && expr.callee.type === 'Identifier' && expr.callee.name === 'text' &&
             expr.arguments.length === 1 && !expr.optional) {
           expr = expr.arguments[0]
+          printed = true
           directOutput = body.length === 1
-          // Printing only .output retains the command identity but drops
-          // the process envelope. Never trust it for a background session.
-          if (expr.type === 'MemberExpression' && !expr.computed && !expr.optional &&
-              expr.property.type === 'Identifier' && expr.property.name === 'output') {
-            expr = expr.object
-            directOutput = false
-          }
-          if (expr.type === 'Identifier' && variables.has(expr.name)) continue
         }
       } else return
+      // A projected value drops the process envelope. Never trust it for a
+      // background session. Only skill reads can project .contents.
+      let contents = false
+      if (expr.type === 'MemberExpression' && !expr.computed && !expr.optional && expr.property.type === 'Identifier') {
+        contents = expr.property.name === 'contents'
+        if (!contents && !(printed && expr.property.name === 'output')) return
+        expr = expr.object
+        directOutput = false
+      }
+      if (printed && expr.type === 'Identifier' && variables.has(expr.name) && (!contents || reads.length)) continue
       const tool = directTool(expr)
-      if (!tool) return
+      if (!tool || mcp || (contents && tool.method !== 'skills__read')) return
+      if (tool.method === 'skills__read') {
+        if (commands.length || action) return
+        const read = readRequest(tool.args, constants)
+        if (!read) return
+        reads.push(read)
+        continue
+      }
+      if (reads.length) return
+      if (tool.method.length <= 256 && /^mcp__[a-zA-Z0-9]\w*__[a-zA-Z0-9]\w*$/.test(tool.method)) {
+        if (commands.length || action || !staticProperties(tool.args, constants)) return
+        mcp = tool.method
+        continue
+      }
       if (tool.method !== 'exec_command') {
         if (commands.length) return
         const next = scriptAction(tool.method, tool.args, constants)
@@ -138,18 +202,20 @@ export function wrapperCommands(code: unknown, describe: (line: string) => Actio
         continue
       }
       if (action && !commands.length) return
-      const line = literalCommand(tool.args, constants)
-      if (!line) return
-      const digest = commandKey(line)
+      const command = literalCommand(tool.args, constants)
+      if (!command) return
+      const digest = commandKey(command.line)
       if (!digest) return
-      action = commands.length ? undefined : describe(line)
+      const summary = describe(command.line, command.workdir)
+      action = commands.length ? undefined : summary
       commands.push(digest)
     }
   } catch { return }
+  if (reads.length) return { commands, directOutput: false, reads }
+  if (mcp) return { commands, directOutput: false, mcp }
   if (commands.length || action) return { commands, directOutput: directOutput && commands.length === 1, action }
 }
 
-type Invocation = NonNullable<ReturnType<typeof wrapperCommands>>
 type OpenCommand = {
   keys: string[]
   ambiguous: Set<string>

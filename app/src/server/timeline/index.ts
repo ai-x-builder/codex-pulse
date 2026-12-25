@@ -1,7 +1,8 @@
 import type { Kind, PulseEvent, Status, Turn } from '../../shared/protocol.js'
-import { duration, fields, identify, key, label, ms, result, skillName, status, tag } from './evidence.js'
+import { duration, fields, identify, key, ms, result, status, tag } from './evidence.js'
 import type { Fields, Tool } from './evidence.js'
 import { CommandLinks } from './commands.js'
+import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
 
 type Activity = {
   id: string
@@ -12,6 +13,8 @@ type Activity = {
   commandConflict?: boolean
   agentId?: string
   skillName?: string
+  pluginName?: string
+  observation?: true
   plan?: PulseEvent['plan']
   cell?: string
   processId?: string
@@ -45,6 +48,8 @@ const tools = new Set([
 const started = new Set(['taskstarted', 'turnstarted'])
 const ended = new Set(['taskcomplete', 'taskcompleted', 'turncomplete', 'turncompleted', 'taskfailed', 'turnfailed',
   'turnaborted', 'taskaborted', 'turninterrupted', 'taskinterrupted'])
+const unnamedMcp = (type: string, p: Fields) =>
+  type.startsWith('mcptoolcall') && !p.name && !p.tool && !fields(p.invocation).tool
 const isTerminal = (s?: Status) => s === 'completed' || s === 'failed' || s === 'interrupted'
 const elapsed = (a?: number, b?: number) => a != null && b != null && b >= a ? b - a : undefined
 const seconds = (v: unknown) => typeof v === 'number' ? ms(v * 1000) : undefined
@@ -134,6 +139,8 @@ export class Timeline {
     if (row.parentId) event.parentId = row.parentId
     if (row.agentId) event.agentId = row.agentId
     if (row.skillName) event.skillName = row.skillName
+    if (row.pluginName) event.pluginName = row.pluginName
+    if (row.observation) event.observation = true
     if (row.plan) event.plan = row.plan
     if (row.view && JSON.stringify(row.view) === JSON.stringify(event)) return
     row.view = event
@@ -213,7 +220,7 @@ export class Timeline {
       // A notice may interrupt an outstanding call. Only a matching reply
       // can go back to that call. New requests still belong to the context.
       const reply = outputs.has(type) || envelope === 'itemcompleted' || type.endsWith('end')
-      const anonymousMcp = type.startsWith('mcptoolcall') && !p.name && !p.tool && !fields(p.invocation).tool
+      const anonymousMcp = unnamedMcp(type, p)
       if (!explicitTurn && (reply || anonymousMcp) && this.noticeCalls?.has(id)) return
       // New requests establish their own ownership even if the host reuses
       // an ID from an intervening, otherwise invisible notification.
@@ -263,9 +270,20 @@ export class Timeline {
     } else if (type === 'usermessage' && Array.isArray(p.content)) {
       for (const item of p.content) {
         const input = fields(item)
-        if (tag(input.type) === 'skill' && skillName(input.name)) {
-          const s = turn(), name = skillName(input.name)
-          const row = this.entry(s, 'selected:' + name)
+        if (tag(input.type) === 'mention' && key(input.path).startsWith('plugin://')) {
+          const plugin = pluginName(key(input.path).slice('plugin://'.length))
+          if (!plugin) continue
+          const s = turn(), row = this.entry(s, 'plugin:' + plugin)
+          row.pluginName = plugin
+          this.emit(s, row, at, 'plugin', 'Selected by user', 'unknown',
+            'Plugin selection in user input', undefined, 'pluginSelected')
+        } else if (tag(input.type) === 'skill') {
+          const { name, pluginName: source } = skillIdentity(input.name)
+          if (!name) continue
+          const path = skillPath(input.path)
+          const plugin = source ?? (path?.name === name ? path.pluginName : undefined)
+          const s = turn(), row = this.entry(s, 'selected:' + (plugin ?? '') + ':' + name)
+          row.pluginName = plugin
           row.skillName = name
           this.emit(s, row, at, 'skill', name + ' · Selected by user',
             'unknown', 'Skill selection in user input', undefined, 'skillSelected')
@@ -274,7 +292,9 @@ export class Timeline {
     } else if (type === 'skillcompleted' || type === 'skillfailed') {
       const s = turn(), failed = type === 'skillfailed' || status(p.status) === 'failed'
       const row = this.entry(s, 'skill:' + id)
-      row.skillName = skillName(p.name)
+      const skill = skillIdentity(p.name)
+      row.skillName = skill.name
+      row.pluginName = pluginName(p.pluginId ?? p.plugin_id) ?? skill.pluginName
       this.emit(s, row, at, 'skill',
         (row.skillName || 'Skill') + (failed ? ' · Execution failed' : ' · Execution completed'),
         failed ? 'failed' : 'completed', 'Explicit skill result', duration(p))
@@ -417,7 +437,11 @@ export class Timeline {
       if (s.waiting.size) this.update(s, { status: 'waiting' })
       else if (s.turn.status === 'waiting') this.update(s, { status: 'running' })
     }
-    if (tool && (!row.tool || (!output && !waiting && (!row.tool.skill || tool.skill)))) row.tool = tool
+    // A host MCP item can supply the plugin after the function request.
+    // An anonymous end record must not discard either the name or source.
+    if (tool?.pluginName) row.pluginName = tool.pluginName
+    if (tool && (!row.tool || (!output && !waiting && !unnamedMcp(type, p)
+        && (!row.tool.skill || tool.skill) && (!row.tool.reads || tool.reads)))) row.tool = tool
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
@@ -470,6 +494,7 @@ export class Timeline {
     let title = row.tool.title
     let evidence = row.state === 'waiting' ? 'Input or approval request' : isTerminal(row.state) ? 'Tool result' : 'Tool call'
     const skill = row.tool.skill
+    row.pluginName ??= skill?.pluginName
     let final = row.state ?? 'unknown'
     let phase: PulseEvent['phase']
     if (skill) {
@@ -493,6 +518,21 @@ export class Timeline {
     }
     this.emit(s, row, row.start ?? row.end ?? at, skill ? 'skill' : 'tool', title, final, evidence,
       row.duration ?? elapsed(row.start, row.end), phase)
+    // Keep the original operation (and its one outcome) for compound reads.
+    // Neither a script result nor the last command in a list attests each file.
+    const confirmed = row.tool.allRequired && row.success && final === 'completed'
+    for (const read of row.tool.reads ?? []) {
+      if (!read.name) continue
+      const child = this.entry(s, 'read:' + row.id + ':' + (read.pluginName ?? '') + ':' + read.name)
+      child.parentId = row.id
+      child.observation = true
+      child.skillName = read.name
+      child.pluginName = read.pluginName
+      this.emit(s, child, row.start ?? row.end ?? at, 'skill',
+        read.name + (confirmed ? ' · Instructions read' : ' · Read requested'),
+        confirmed ? 'completed' : 'unknown', read.via, undefined,
+        confirmed ? 'skillReadConfirmed' : 'skillReadRequested')
+    }
   }
 
   private agent(s: State, p: Fields, at: number) {
