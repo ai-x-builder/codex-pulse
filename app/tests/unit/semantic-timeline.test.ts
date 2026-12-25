@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Timeline } from '../../src/server/timeline/index.js'
 import { identify } from '../../src/server/timeline/evidence.js'
-import { headline, latestEntry, project, rowsFor } from '../../src/panel/projection.js'
+import { filterCountsFor, headline, latestEntry, project, rowsFor } from '../../src/panel/projection.js'
 import type { PulseEvent } from '../../src/shared/protocol.js'
 
 const secret = 'private-marker-XYZ'
@@ -422,8 +422,9 @@ test('counts skip markers, selections and plans and never change with filters', 
   const view = project(rows)
   assert.deepEqual(view.plan, { completed: 2, total: 4 })
   assert.equal(rowsFor(view, 'plugin', false)[0]?.group?.detail, '2 events')
-  assert.deepEqual(view.filterCounts, { plugin: 2, agent: 0, issue: 2 })
-  assert.equal(rowsFor(view, 'issue', false).length, view.filterCounts.issue)
+  const filterCounts = filterCountsFor(view, false)
+  assert.deepEqual(filterCounts, { plugin: 2, agent: 0, issue: 2 })
+  assert.equal(rowsFor(view, 'issue', false).length, filterCounts.issue)
   assert.deepEqual(view.counts, { completed: 1, running: 1, waiting: 1, interrupted: 1, failed: 0, unknown: 1 })
   assert.equal(project([]).plan, undefined)
 })
@@ -446,7 +447,7 @@ test('agent intervals retain separate identities, explicit ancestry and issue vi
   assert.equal(rows[1].children?.[0].id, 'e6')
   assert.deepEqual(rowsFor(view, 'issue', false).map(row => row.id), ['e4'])
   assert.equal(rowsFor(view, 'all', true).length, 6)
-  assert.deepEqual(view.filterCounts, { plugin: 0, agent: 5, issue: 1 })
+  assert.deepEqual(filterCountsFor(view, false), { plugin: 0, agent: 5, issue: 1 })
   assert.equal(view.counts.completed, 3)
 })
 

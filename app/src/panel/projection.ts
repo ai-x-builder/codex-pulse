@@ -89,19 +89,29 @@ export function project(events: PulseEvent[]) {
     completed: 0, running: 0, failed: 0, interrupted: 0, waiting: 0, unknown: 0,
   }
   const plan = events.findLast(item => item.plan)?.plan
-  // Tabs count matching events before grouping, including selections and observations.
-  const filterCounts = { plugin: 0, agent: 0, issue: 0 }
   for (const { item } of compact) {
-    if (pluginBadge(item)) filterCounts.plugin++
-    if (item.kind === 'agent') filterCounts.agent++
-    if (problem(item)) filterCounts.issue++
     if (item.kind === 'turn' || item.observation || item.phase === 'skillSelected' || item.phase === 'pluginSelected') continue
     counts[item.status]++
   }
-  return { entries, compact, counts, filterCounts, plan }
+  return { entries, compact, counts, plan }
 }
 
 type View = ReturnType<typeof project>
+
+function entriesFor(view: View, detailed: boolean) {
+  return detailed ? view.entries : view.compact
+}
+
+// Tabs count matching events in the current mode before grouping or pagination.
+export function filterCountsFor(view: View, detailed: boolean) {
+  const counts = { plugin: 0, agent: 0, issue: 0 }
+  for (const { item } of entriesFor(view, detailed)) {
+    if (pluginBadge(item)) counts.plugin++
+    if (item.kind === 'agent') counts.agent++
+    if (problem(item)) counts.issue++
+  }
+  return counts
+}
 
 // Grouping is visual only. Adjacent commands need not be causally related.
 // The summary still counts each individual call and Detailed stays flat.
@@ -171,7 +181,7 @@ export function latestEntry(row: Row): Entry {
 }
 
 export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
-  const entries = detailed ? view.entries : view.compact
+  const entries = entriesFor(view, detailed)
   const rows: Row[] = []
   for (const entry of entries) {
     const { item } = entry

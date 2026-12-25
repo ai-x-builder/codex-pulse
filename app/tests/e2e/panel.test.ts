@@ -297,6 +297,38 @@ test('Plugin distinguishes plugins, skills and MCP calls in both modes and theme
   assert.deepEqual(p.errors, [])
 })
 
+test('Plugin counts a linked MCP script only while the current view shows it', async t => {
+  const p = await panel(t, undefined, true)
+  const f = p.frame
+  const script = event(1, { title: 'Script · MCP · search', family: 'mcp', pluginName: 'docs', wrapper: true })
+  await p.enter(snapshot('alpha', [
+    { ...script, status: 'running', durationMs: undefined },
+    event(2, { title: 'MCP · search', family: 'mcp', pluginName: 'docs', parentId: script.id }),
+  ]))
+  await f.getByRole('button', { name: 'Plugin 2', exact: true }).click()
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  const counts = f.getByLabel('Activity counts')
+  const check = async (titles: string[]) => {
+    assert.deepEqual(await f.locator('summary strong').allInnerTexts(), titles)
+    assert.equal(await f.locator('nav sup.plugin').innerText(), String(titles.length))
+  }
+  const both = ['docs · Script · search', 'docs · search']
+  await check(both)
+  await counts.getByText('1 running').waitFor()
+  await p.page.clock.fastForward(1100)
+  const poll = await p.next('tools/call')
+  await p.send({ id: poll.id, result: snapshot('alpha', [script], false) })
+  await counts.getByText('1 running').waitFor({ state: 'hidden' })
+  await check(both)
+  assert.equal(await counts.innerText(), '1 completed')
+  await f.getByRole('button', { name: 'Switch to compact view' }).click()
+  await check(['docs · search'])
+  assert.equal(await counts.innerText(), '1 completed')
+  await f.getByRole('button', { name: 'Switch to detailed view' }).click()
+  await check(both)
+  assert.deepEqual(p.errors, [])
+})
+
 test('log status, retries and skipped entries use English throughout replay', async t => {
   const p = await panel(t)
   const f = p.frame

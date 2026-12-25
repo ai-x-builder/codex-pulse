@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Timeline } from '../../src/server/timeline/index.js'
-import { headline, project, rowsFor } from '../../src/panel/projection.js'
+import { filterCountsFor, headline, project, rowsFor } from '../../src/panel/projection.js'
 
 const marker = 'private-fixture'
 const file = (plugin: string, skill: string) =>
@@ -173,6 +173,19 @@ test('mixed wrappers preserve request order and scope, with one count for a link
   }
 })
 
+test('Plugin counts the MCP wrapper in Detailed even after Compact folds it into a linked call', () => {
+  const request = wrapper('text(await tools.mcp__codex_apps__docs__search({}))')
+  const host = item({ type: 'McpToolCall', id: 'inner', parent_call_id: 'wrapped',
+    server: 'codex_apps', tool: 'docs__search', status: 'completed' })
+  const pending = project(feed(request, host))
+  const finished = project(feed(request, host, done))
+  for (const detailed of [false, true]) {
+    assert.equal(filterCountsFor(pending, detailed).plugin, 2)
+    assert.equal(filterCountsFor(finished, detailed).plugin, detailed ? 2 : 1)
+  }
+  assert.equal(finished.counts.completed, 1)
+})
+
 test('each static call has its own observation and only linked host evidence can replace one', () => {
   const request = wrapper(`
     text(await Promise.all([
@@ -191,7 +204,7 @@ test('each static call has its own observation and only linked host evidence can
   ])
   assert.equal(view.counts.failed, 1)
   assert.equal(view.counts.completed, 0)
-  assert.deepEqual(view.filterCounts, { plugin: 4, agent: 0, issue: 1 })
+  assert.deepEqual(filterCountsFor(view, true), { plugin: 4, agent: 0, issue: 1 })
   const other = item({ type: 'McpToolCall', id: 'unlinked', server: 'codex_apps', tool: 'docs__find' })
   assert.equal(rowsFor(project(feed(request, other, done)), 'plugin', true).length, 5)
 })

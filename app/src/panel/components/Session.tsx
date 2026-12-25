@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { ArrowDown, ChevronDown, List, ListTree } from 'lucide-react'
 import type { Snapshot } from '../feed'
 import { statuses, turnDuration } from '../format'
-import { project, rowsFor, type Filter } from '../projection'
+import { filterCountsFor, project, rowsFor, type Filter } from '../projection'
 import { Timeline } from './Timeline'
 
 const filters: Record<Filter, string> = { all: 'All', plugin: 'Plugin', agent: 'Subagents', issue: 'Issues' }
@@ -18,8 +18,9 @@ export function Session({ data }: { data: Snapshot }) {
     select(browsing ? latest?.id ?? '' : '')
   }, [latest?.id])
   const view = useMemo(() => project(data.events.filter(e => e.turnId === turn?.id)), [data.events, turn?.id])
+  const filterCounts = useMemo(() => filterCountsFor(view, detailed), [view, detailed])
   const rows = useMemo(() => rowsFor(view, filter, detailed), [view, filter, detailed])
-  const { counts, filterCounts, plan } = view
+  const { counts, plan } = view
   const timer = turn && turnDuration(turn, data.updatedAt)
   const modeLabel = detailed ? 'Switch to compact view' : 'Switch to detailed view'
   return <>
