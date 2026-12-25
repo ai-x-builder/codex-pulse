@@ -34,6 +34,9 @@ function read(...records: unknown[]) {
   return t.drain().events
 }
 
+const compactTools = (view: ReturnType<typeof project>) =>
+  rowsFor(view, 'all', false).filter(row => row.entry.item.kind === 'tool')
+
 test('safe operation labels cover common subcommands without exposing operands', () => {
   for (const [cmd, expected] of [
     ['npm ci', 'Install dependencies'], ['npm install', 'Install dependencies'],
@@ -270,7 +273,7 @@ test('late background results update the same row after the turn ends, even acro
       } }
       assert.deepEqual(push(late).turns, [])
       const view = project([...events.values()])
-      assert.deepEqual(rowsFor(view, 'tool', false).map(row => [row.id, row.entry.item.status]), [[job.id, 'failed']])
+      assert.deepEqual(compactTools(view).map(row => [row.id, row.entry.item.status]), [[job.id, 'failed']])
       assert.equal(view.counts.failed, 1)
       assert.equal(view.counts.unknown, 0)
       assert.deepEqual(push(late), { turns: [], events: [] })
@@ -304,7 +307,7 @@ test('closing a turn drops speculative links and keeps the evidence checks for d
   for (const conflict of [command('other', 'pwd'), command('other', 'ls', { process_id: '43' }),
     command('other', 'ls', { parent_call_id: 'different' })]) {
     const events = read(start, result('a', 'completed', { session_id: 42 }), end, conflict, command('b', 'ls'))
-    const tools = rowsFor(project(events), 'tool', false)
+    const tools = compactTools(project(events))
     assert.equal(tools.length, 2)
     assert.equal(tools[0].entry.item.status, 'completed')
     assert.equal(tools[0].entry.via?.id, events[0].id)
@@ -351,7 +354,7 @@ test('partial command sources must agree in either order when both are present',
     const events = read(wrapper('a', 'ls'), result('a', 'completed', { session_id: 42 }),
       { ...launch, payload: { ...launch.payload, type: 'item_started' } }, end, late)
     const conflict = start != null && finish != null && start !== finish
-    assert.deepEqual(rowsFor(project(events), 'tool', false).map(e => e.entry.item.status),
+    assert.deepEqual(compactTools(project(events)).map(e => e.entry.item.status),
       conflict ? ['unknown', 'failed'] : ['failed'], start + ' -> ' + finish)
   }
 })

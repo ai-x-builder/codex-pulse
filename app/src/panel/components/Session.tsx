@@ -5,7 +5,7 @@ import { statuses, turnDuration } from '../format'
 import { headline, project, rowsFor, type Filter } from '../projection'
 import { Timeline } from './Timeline'
 
-const filters = { all: 'All', plugin: 'Plugin', tool: 'Tools', agent: 'Subagents', issue: 'Issues' }
+const filters: Record<Filter, string> = { all: 'All', plugin: 'Plugin', agent: 'Subagents', issue: 'Issues' }
 
 export function Session({ data }: { data: Snapshot }) {
   const [selected, select] = useState('')

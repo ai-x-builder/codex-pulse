@@ -125,7 +125,6 @@ footer .phase { font-size: inherit }
   .subtitle { display: none }
   footer.line { gap: 5px; font-size: 10.5px }
   .version { padding-left: 5px }
-  nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 7px }
   nav button { min-height: 30px }
   .line { gap: 6px }
   summary { gap: 4px }

@@ -116,17 +116,17 @@ test('ten successful calls form a single expandable run without changing the cou
   assert.deepEqual(compact[0].children?.map(row => row.entry.item), events)
   assert.equal(rowsFor(view, 'all', true).length, 10)
   assert.equal(view.counts.completed, 10)
-  assert.equal(rowsFor(project(events.slice(0, 2)), 'tool', false).length, 2)
+  assert.equal(rowsFor(project(events.slice(0, 2)), 'all', false).length, 2)
   assert.equal(rowsFor(project([...events, tool(10)]), 'all', false)[0].id, compact[0].id)
 })
 
-test('a filtered skill, nonterminal call, failed call or different tool breaks a run', () => {
+test('a filtered agent, skill, nonterminal call, failed call or different tool breaks a run', () => {
   for (const patch of [
     { status: 'running' }, { status: 'failed' }, { status: 'unknown' }, { status: 'waiting' },
-    { status: 'interrupted' }, { kind: 'skill' }, { title: 'MCP · other · js' },
+    { status: 'interrupted' }, { kind: 'agent' }, { kind: 'skill' }, { title: 'MCP · other · js' },
   ] as Partial<PulseEvent>[]) {
     const view = project([tool(0), tool(1), tool(2, patch), tool(3), tool(4)])
-    assert.equal(rowsFor(view, 'tool', false).some(r => r.group), false)
+    assert.equal(rowsFor(view, 'plugin', false).some(r => r.group), false)
   }
   const generic = [tool(0, { wrapper: true, action: 'Run script' }), tool(1, { family: 'shell', action: undefined }),
     tool(2, { wrapper: true, action: 'Run script' }), tool(3, { status: 'failed' })]
@@ -174,7 +174,7 @@ test('standalone and replayed host outputs never create activities, unknowns or 
   ])
   assert.equal(view.counts.unknown, 4)
   assert.equal(view.counts.failed, 1)
-  for (const detailed of [true, false]) assert.equal(rowsFor(view, 'tool', detailed).length, 5)
+  for (const detailed of [true, false]) assert.equal(rowsFor(view, 'all', detailed).length, 5)
 })
 
 test('a standalone context stays invisible across batches but still routes legacy work to its turn', () => {
@@ -319,18 +319,16 @@ test('two consecutive successful edits collapse while detail, counts and issue b
     tool(n, { title: 'File edit', family: undefined, action: 'Edit files', durationMs: 10 + n, ...patch })
   const events = [edit(1), edit(2), edit(3, { status: 'failed' }), edit(4), edit(5), edit(6, { status: 'running' })]
   const view = project(events)
-  for (const filter of ['all', 'tool'] as const) {
-    const rows = rowsFor(view, filter, false)
-    assert.deepEqual(rows.map(row => row.group?.detail ?? row.entry.item.status), ['2 edits', 'failed', '2 edits', 'running'])
-    assert.deepEqual(rows[0].children?.map(child => child.entry.item.durationMs), [11, 12])
-    assert.deepEqual(rowsFor(view, filter, true).map(row => row.entry.item), events)
-  }
+  const rows = rowsFor(view, 'all', false)
+  assert.deepEqual(rows.map(row => row.group?.detail ?? row.entry.item.status), ['2 edits', 'failed', '2 edits', 'running'])
+  assert.deepEqual(rows[0].children?.map(child => child.entry.item.durationMs), [11, 12])
+  assert.deepEqual(rowsFor(view, 'all', true).map(row => row.entry.item), events)
   assert.equal(view.counts.completed, 4)
   assert.deepEqual(rowsFor(view, 'issue', false).map(row => row.id), ['e3'])
   for (const barrier of [{ kind: 'skill' }, { kind: 'agent' }, { status: 'waiting' }, { status: 'interrupted' },
     { status: 'unknown' }, { status: 'running' }, { title: 'Other', action: 'Run script' }] as Partial<PulseEvent>[]) {
     const split = project([edit(1), edit(2, barrier), edit(3)])
-    assert.equal(rowsFor(split, 'tool', false).some(r => r.group), false)
+    assert.equal(rowsFor(split, 'all', false).some(r => r.group), false)
   }
   assert.equal(rowsFor(project([edit(1), edit(2, { turnId: 't2' })]), 'all', false).length, 2)
   assert.equal(rowsFor(project([tool(1), tool(2)]), 'all', false).length, 2)

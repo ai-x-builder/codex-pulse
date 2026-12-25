@@ -1,6 +1,6 @@
 import type { PulseEvent, Status } from '../shared/protocol'
 
-export type Filter = 'all' | 'plugin' | 'tool' | 'agent' | 'issue'
+export type Filter = 'all' | 'plugin' | 'agent' | 'issue'
 export type Entry = {
   item: PulseEvent
   via?: PulseEvent
@@ -101,7 +101,7 @@ function runKey(row: Row) {
 }
 
 function collapseRuns(rows: Row[], position: Map<Entry, number>) {
-  // Even in Tools, a filtered-out failure, agent, or skill ends a run.
+  // A filtered-out event still ends a run.
   const result: Row[] = []
   for (let i = 0; i < rows.length;) {
     const first = rows[i]

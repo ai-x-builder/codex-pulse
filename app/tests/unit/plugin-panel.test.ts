@@ -23,7 +23,7 @@ test('Plugin combines selections, skills and MCP calls without changing counts o
   ])
   const ids = (filter: Parameters<typeof rowsFor>[1]) => rowsFor(view, filter, true).map(r => r.id)
   assert.deepEqual(ids('plugin'), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'])
-  assert.deepEqual(ids('tool'), ['e6', 'e7', 'e8', 'e9'])
+  assert.deepEqual(ids('all'), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9'])
   assert.deepEqual(ids('issue'), ['e6'])
   for (const filter of ['all', 'plugin'] as const) {
     const rows = rowsFor(view, filter, false)
@@ -49,7 +49,7 @@ test('plugin calls retain the plugin and method when compacting adjacent wrapper
   assert.equal(view.counts.completed, 7)
   const standalone = event(8, { wrapper: true, family: 'mcp', title: 'Script · MCP · standalone · inspect' })
   const tools = project([event(1, wrapper), event(2, wrapper), standalone])
-  assert.equal(rowsFor(tools, 'tool', false).length, 3)
+  assert.equal(rowsFor(tools, 'all', false).length, 3)
   assert.deepEqual(rowsFor(tools, 'plugin', false).map(r => r.id), [standalone.id])
 })
 
