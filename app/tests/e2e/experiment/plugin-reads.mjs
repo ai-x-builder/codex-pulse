@@ -38,9 +38,23 @@ await runExperiment(async ({ call, cwd, home, model, root }) => {
   model.held[0].complete()
   await waitFor('turn complete', () => readFileSync(thread.path, 'utf8').includes('"task_complete"'))
 
+  const records = readFileSync(thread.path, 'utf8').trim().split('\n').map(line => JSON.parse(line).payload)
+  const outputs = records.filter(p => p.type === 'custom_tool_call_output').map(p => JSON.stringify(p.output))
+  // A completed wrapper can contain a failed command. Report only exit codes
+  // and fixed categories, never the command, paths or raw output.
+  const exits = records.filter(p => p.type === 'item_completed' && p.item?.type === 'CommandExecution')
+    .map(p => Number.isInteger(p.item.exit_code) ? p.item.exit_code : null)
+  if (exits.length !== commands.length + 1 || exits.some(code => code !== 0)) {
+    const output = outputs.join('\n')
+    const hints = {
+      helper: /codex-linux-sandbox|helper binar/i, namespace: /namespace|RTM_NEW/i,
+      sandbox: /bwrap|bubblewrap|sandbox/i, denied: /permission denied|operation not permitted/i,
+      missing: /no such file|not found/i,
+    }
+    const causes = Object.keys(hints).filter(key => hints[key].test(output))
+    assert.fail(`Skill fixture shell exits (zsh, then pwd): ${JSON.stringify(exits)}, hints: ${causes.join(', ') || 'none'}`)
+  }
   // The brace list and a later command both read eta.
-  const outputs = readFileSync(thread.path, 'utf8').trim().split('\n').map(line => JSON.parse(line).payload)
-    .filter(p => p.type === 'custom_tool_call_output').map(p => JSON.stringify(p.output))
   const bodies = [...outputs.join('\n').matchAll(/private-body-([a-z-]+)!/g)].map(match => match[1])
   assert.deepEqual(bodies.sort(), [...files, 'eta', ...packages].sort())
 

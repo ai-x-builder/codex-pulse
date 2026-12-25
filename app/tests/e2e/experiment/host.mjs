@@ -75,9 +75,11 @@ export async function runExperiment(test, { script, features = [], marketplace =
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pulse-host-')))
   const home = join(root, process.env.PULSE_CUSTOM_HOME === '1' ? 'custom-codex' : '.codex')
   const cwd = join(root, 'workspace')
+  // Codex won't create its command helpers when CODEX_HOME is inside TMPDIR.
+  const tmp = join(root, 'tmp')
   const trace = join(root, 'bindings.jsonl')
   // No credentials, ambient thread IDs, API overrides or user config in the child.
-  const env = { HOME: root, CODEX_HOME: home, PATH: process.env.PATH, SHELL: '/bin/sh', TMPDIR: root }
+  const env = { HOME: root, CODEX_HOME: home, PATH: process.env.PATH, SHELL: '/bin/sh', TMPDIR: tmp }
   let model
   let host
   // The host has its own process group. Reap it even if a test is cancelled.
@@ -98,6 +100,7 @@ export async function runExperiment(test, { script, features = [], marketplace =
   try {
     mkdirSync(home)
     mkdirSync(cwd)
+    mkdirSync(tmp)
     model = await startModel(script)
     writeFileSync(join(home, 'config.toml'), `
 model = "gpt-5.4"
