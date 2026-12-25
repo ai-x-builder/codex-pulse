@@ -419,7 +419,7 @@ test('counts skip markers, selections and plans, prioritize waits and never chan
   const view = project(rows)
   assert.equal(view.active, rows[3])
   assert.deepEqual(view.plan, { completed: 2, total: 4 })
-  assert.equal(rowsFor(view, 'skill', false)[0].group?.detail, '2 events')
+  assert.equal(rowsFor(view, 'plugin', false)[0]?.group?.detail, '2 events')
   assert.equal(rowsFor(view, 'issue', false).length, view.issues)
   assert.deepEqual(view.counts, { completed: 1, running: 1, waiting: 1, interrupted: 1, failed: 0, unknown: 1 })
   assert.equal(project([]).plan, undefined)

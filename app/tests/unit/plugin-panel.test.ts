@@ -9,7 +9,7 @@ const event = (n: number, patch: Partial<PulseEvent>): PulseEvent => ({
 const skill = { kind: 'skill', skillName: 'check', phase: 'skillReadConfirmed', title: 'check · Instructions read' } as const
 const wrapper = { wrapper: true, title: 'functions.exec', action: 'Run script' } as const
 
-test('Plugins includes selections and plugin activity without changing operation counts or other filters', () => {
+test('Plugin combines selections, skills and MCP calls without changing counts or other filters', () => {
   const view = project([
     event(1, { kind: 'plugin', pluginName: 'alpha', title: 'Selected by user', phase: 'pluginSelected', status: 'unknown' }),
     event(2, { ...skill, pluginName: 'alpha' }),
@@ -18,19 +18,22 @@ test('Plugins includes selections and plugin activity without changing operation
     event(5, { ...skill, pluginName: 'alpha' }),
     event(6, { pluginName: 'beta', family: 'mcp', title: 'MCP · inspect', status: 'failed' }),
     event(7, { title: 'MCP · other · inspect', family: 'mcp' }),
+    event(8, { pluginName: 'alpha', title: 'Inspect' }),
+    event(9, { family: 'shell' }),
   ])
   const ids = (filter: Parameters<typeof rowsFor>[1]) => rowsFor(view, filter, true).map(r => r.id)
-  assert.deepEqual(ids('plugin'), ['e1', 'e2', 'e3', 'e5', 'e6'])
-  assert.deepEqual(ids('skill'), ['e2', 'e3', 'e4', 'e5'])
-  assert.deepEqual(ids('tool'), ['e6', 'e7'])
+  assert.deepEqual(ids('plugin'), ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8'])
+  assert.deepEqual(ids('tool'), ['e6', 'e7', 'e8', 'e9'])
   assert.deepEqual(ids('issue'), ['e6'])
-  for (const filter of ['all', 'skill', 'plugin'] as const) {
+  for (const filter of ['all', 'plugin'] as const) {
     const rows = rowsFor(view, filter, false)
+    const compactIds = rows.flatMap(r => (r.children ?? [r]).map(child => child.id))
+    assert.deepEqual(compactIds.sort(), ids(filter).sort())
     assert.deepEqual(rows.filter(r => r.group).map(r => r.group?.label), ['alpha:check'])
     assert.deepEqual(rows.find(r => r.group)?.children?.map(r => r.id), ['e2', 'e5'])
     assert.equal(headline(rows.find(r => r.id === 'e3')!.entry.item), 'beta:check · Instructions read')
   }
-  assert.deepEqual(view.counts, { completed: 5, failed: 1, running: 0, waiting: 0, interrupted: 0, unknown: 0 })
+  assert.deepEqual(view.counts, { completed: 7, failed: 1, running: 0, waiting: 0, interrupted: 0, unknown: 0 })
 })
 
 test('plugin calls retain the plugin and method when compacting adjacent wrapper scripts', () => {
@@ -47,7 +50,7 @@ test('plugin calls retain the plugin and method when compacting adjacent wrapper
   const standalone = event(8, { wrapper: true, family: 'mcp', title: 'Script · MCP · standalone · inspect' })
   const tools = project([event(1, wrapper), event(2, wrapper), standalone])
   assert.equal(rowsFor(tools, 'tool', false).length, 3)
-  assert.equal(rowsFor(tools, 'plugin', false).length, 0)
+  assert.deepEqual(rowsFor(tools, 'plugin', false).map(r => r.id), [standalone.id])
 })
 
 test('skill observations retain the operation and yield only to matching child evidence in both views', () => {
@@ -67,7 +70,7 @@ test('skill observations retain the operation and yield only to matching child e
   ]) {
     const view = project([...events, ...children])
     for (const detailed of [false, true]) {
-      const ids = rowsFor(view, 'skill', detailed).flatMap(r => (r.children ?? [r]).map(child => child.id))
+      const ids = rowsFor(view, 'plugin', detailed).flatMap(r => (r.children ?? [r]).map(child => child.id))
       assert.deepEqual(ids, ['e3', 'e5', 'e7'])
     }
     assert.equal(view.compact.some(e => e.item.id === 'e1'), false)

@@ -27,14 +27,23 @@ function eventStatus(item: PulseEvent) {
   }
 }
 
-const TimelineEvent = memo(function TimelineEvent({ entry, detailed, start, now }: {
-  entry: Entry, detailed: boolean, start?: number, now?: number
+function EventTitle({ name, badge }: { name: string, badge?: Row['badge'] }) {
+  const title = <strong className="clip">{name}</strong>
+  if (!badge) return title
+  return <span className="tagged-title">
+    <span className="activity-badge">{badge}</span>
+    {title}
+  </span>
+}
+
+const TimelineEvent = memo(function TimelineEvent({ entry, badge, detailed, start, now }: {
+  entry: Entry, badge?: Row['badge'], detailed: boolean, start?: number, now?: number
 }) {
   const { item, via, interval } = entry
   const Icon = detailed ? icons[item.kind] : markers[item.status]
   const stamp = clock.format(item.at)
   const relative = start != null && item.at >= start ? '+' + elapsed(item.at - start) : stamp
-  const name = headline(item, detailed)
+  const name = headline(item, detailed, badge)
   const timing = item.durationMs != null ? duration(item.durationMs) :
     now != null && now >= item.at ? elapsed(now - item.at) : undefined
   const status = eventStatus(item)
@@ -43,9 +52,9 @@ const TimelineEvent = memo(function TimelineEvent({ entry, detailed, start, now 
       <span className={'node ' + item.status}><Icon size={15}/></span>
       {!detailed && <time className="offset" title={stamp}>{relative}</time>}
       <span className="row">
-        <strong className="clip">{name}{interval && interval > 1 ? ' · Follow-up ' + (interval - 1) : ''}</strong>
+        <EventTitle badge={badge} name={interval && interval > 1 ? name + ' · Follow-up ' + (interval - 1) : name}/>
         <span className="meta">
-          {detailed && <>{kinds[item.kind]}<i/></>}
+          {detailed && !badge && <>{kinds[item.kind]}<i/></>}
           <span className={item.status}>{status}</span>
           {timing && <><i/><time title={stamp}>{timing}</time></>}
         </span>
@@ -83,18 +92,18 @@ function Branch({ row, ...props }: BranchProps) {
   const active = !item.plan && (item.status === 'running' || item.status === 'waiting')
   const GroupIcon = group?.kind === 'tool' ? Check : group && icons[group.kind]
   const nested = children?.length && expanded
-  return <li className={group ? 'group ' + group.kind : item.kind}>
+  return <li className={group ? 'group ' + group.kind : item.kind} data-badge={row.badge}>
     {group && GroupIcon
       ? <button className="branch" aria-expanded={expanded} onClick={onToggle}>
           <span className="node"><GroupIcon size={15}/></span>
           <time className="offset" title={clock.format(item.at)}>
             {start != null && item.at >= start ? '+' + elapsed(item.at - start) : clock.format(item.at)}
           </time>
-          <strong className="clip">{group.label}</strong>
+          <EventTitle name={group.label} badge={row.badge}/>
           <span className={'group-count' + (group.issue ? ' attention' : '')}>{group.detail}</span>
           {expanded ? <ChevronDown size={14}/> : <ChevronRight size={14}/>}
         </button>
-      : <TimelineEvent entry={entry} start={start} now={active ? now : undefined} detailed={detailed}/>}
+      : <TimelineEvent entry={entry} badge={row.badge} start={start} now={active ? now : undefined} detailed={detailed}/>}
     {children && !group && <button className="toggle-children" aria-expanded={expanded} onClick={onToggle}>
       {expanded ? <ChevronDown size={13}/> : <ChevronRight size={13}/>}
       {children.length} {children.length === 1 ? 'subagent' : 'subagents'}

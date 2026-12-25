@@ -1,6 +1,6 @@
 import type { PulseEvent, Status } from '../shared/protocol'
 
-export type Filter = 'all' | 'skill' | 'plugin' | 'tool' | 'agent' | 'issue'
+export type Filter = 'all' | 'plugin' | 'tool' | 'agent' | 'issue'
 export type Entry = {
   item: PulseEvent
   via?: PulseEvent
@@ -9,18 +9,27 @@ export type Entry = {
 export type Row = {
   id: string
   entry: Entry
+  badge?: 'Plugin' | 'Skill' | 'MCP'
   children?: Row[]
   group?: { kind: 'agent' | 'skill' | 'tool', label: string, detail: string, issue: boolean }
 }
 
 const problem = ({ status }: PulseEvent) => ['failed', 'waiting', 'interrupted'].includes(status)
 
+function pluginBadge(item: PulseEvent): Row['badge'] {
+  if (item.kind === 'skill') return 'Skill'
+  if (item.kind === 'tool' && item.family === 'mcp') return 'MCP'
+  if (item.kind === 'plugin' || (item.kind === 'tool' && item.pluginName)) return 'Plugin'
+}
+
 function withPlugin(item: PulseEvent, name: string) {
   return item.pluginName ? item.pluginName + (item.kind === 'skill' ? ':' : ' · ') + name : name
 }
 
-export function headline(item: PulseEvent, detailed = false) {
-  return withPlugin(item, detailed ? item.title : item.action ?? item.title)
+export function headline(item: PulseEvent, detailed = false, badge?: Row['badge']) {
+  const name = detailed ? item.title : item.action ?? item.title
+  // The MCP badge already supplies the protocol prefix. Keep the script marker.
+  return withPlugin(item, badge === 'MCP' ? name.replace(/^(Script · )?MCP · /, '$1') : name)
 }
 
 // A wrapper may describe the same read as a later command. Prefer the
@@ -106,9 +115,9 @@ function collapseRuns(rows: Row[], position: Map<Entry, number>) {
       result.push(...rows.slice(i, end))
     } else {
       const children = rows.slice(i, end)
-      const label = key === 'scripts' ? 'Scripts & commands' : headline(first.entry.item)
+      const label = key === 'scripts' ? 'Scripts & commands' : headline(first.entry.item, false, first.badge)
       result.push({
-        id: 'calls-' + first.id, entry: first.entry, children,
+        ...first, id: 'calls-' + first.id, children,
         group: { kind: 'tool', label, detail: children.length + (key === 'edits' ? ' edits' : ' calls'), issue: false },
       })
     }
@@ -133,8 +142,7 @@ function group(rows: Row[], kind: 'agent' | 'skill', label: string): Row {
   const detail = failures ? summary + ' · ' + failures + ' failed' : summary
   const issue = all.some(row => problem(row.entry.item))
   return {
-    id: kind + '-' + label,
-    entry: first.entry,
+    ...first, id: kind + '-' + label,
     group: { kind, label, detail, issue },
     children: rows,
   }
@@ -142,10 +150,16 @@ function group(rows: Row[], kind: 'agent' | 'skill', label: string): Row {
 
 export function rowsFor(view: View, filter: Filter, detailed: boolean): Row[] {
   const entries = detailed ? view.entries : view.compact
-  const rows: Row[] = entries
-    .filter(({ item }) => filter === 'all' || filter === item.kind ||
-      (filter === 'plugin' && !!item.pluginName) || (filter === 'issue' && problem(item)))
-    .map(entry => ({ id: entry.item.id, entry }))
+  const rows: Row[] = []
+  for (const entry of entries) {
+    const { item } = entry
+    if (filter === 'plugin') {
+      const badge = pluginBadge(item)
+      if (badge) rows.push({ id: item.id, entry, badge })
+    } else if (filter === 'all' || filter === item.kind || (filter === 'issue' && problem(item))) {
+      rows.push({ id: item.id, entry })
+    }
+  }
   // Flat issue results make every failure directly reachable, even if its
   // parent is collapsed or excluded by the filter.
   if (detailed || filter === 'issue') return rows

@@ -143,14 +143,11 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown|secret-marker/i)
   assert.doesNotMatch(JSON.stringify(result._meta), /secret-marker/)
   assert.equal(await p.frame.getByLabel('Activity counts').innerText(), '2 completed')
-  await p.frame.getByRole('button', { name: 'Plugins' }).click()
+  await p.frame.getByRole('button', { name: 'Plugin', exact: true }).click()
   assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
-    'docs · Selected by user', 'docs:check · Instructions read', 'docs · MCP · lookup',
+    'docs · Selected by user', 'docs:check · Instructions read', 'lint · Instructions read', 'docs · lookup',
   ])
-  await p.frame.getByRole('button', { name: 'Skills' }).click()
-  assert.deepEqual(await p.frame.locator('summary strong').allInnerTexts(), [
-    'docs:check · Instructions read', 'lint · Instructions read',
-  ])
+  assert.deepEqual(await p.frame.locator('.activity-badge').allInnerTexts(), ['Plugin', 'Skill', 'Skill', 'MCP'])
   await p.frame.getByRole('button', { name: 'All', exact: true }).click()
   await turns.selectOption('t1')
   await p.frame.locator('ol').getByText('Turn completed').waitFor()
@@ -206,7 +203,7 @@ test('English controls and durations, with evidence labels independent of event 
   assert.ok(await f.getByLabel('Turn duration').isVisible())
   const filters = f.getByRole('navigation', { name: 'Filter events' })
   assert.deepEqual((await filters.getByRole('button').allInnerTexts()).map(label => label.replace(/\s+/g, '')), [
-    'All', 'Skills', 'Plugins', 'Tools', 'Subagents', 'Issues2',
+    'All', 'Plugin', 'Tools', 'Subagents', 'Issues2',
   ])
   await filters.getByRole('button', { name: 'Subagents' }).click()
   assert.equal(await f.locator('ol li').count(), 1)
@@ -217,7 +214,7 @@ test('English controls and durations, with evidence labels independent of event 
   assert.deepEqual(p.errors, [])
 })
 
-test('plugin sources are visible in both modes and filter independently of event kind', async t => {
+test('Plugin distinguishes plugins, skills and MCP calls in both modes and themes', async t => {
   const p = await panel(t, undefined, true)
   const f = p.frame
   const button = (name: string) => f.getByRole('button', { name, exact: true })
@@ -230,7 +227,8 @@ test('plugin sources are visible in both modes and filter independently of event
     event(3, { ...read, pluginName: 'docs', observation: true, parentId: 'e2' }),
     event(4, { ...read, pluginName: 'review', observation: true, parentId: 'e2' }),
     event(5, read),
-    event(6, { title: 'MCP · search_api_reference', pluginName: 'documentation-service',
+    event(6, { title: 'MCP · local · inspect', family: 'mcp' }),
+    event(7, { title: 'MCP · search_api_reference', pluginName: 'documentation-service',
       family: 'mcp', wrapper: true, status: 'failed' }),
   ]))
   await f.locator('.recent').getByText('documentation-service · MCP · search_api_reference').waitFor()
@@ -238,9 +236,20 @@ test('plugin sources are visible in both modes and filter independently of event
   const selection = 'docs · Selected by user'
   const skills = ['docs:check · Instructions read', 'review:check · Instructions read']
   const tool = 'documentation-service · MCP · search_api_reference'
-  assert.deepEqual(await titles(), [selection, 'Read files', ...skills, read.title, tool])
-  await button('Plugins').click()
-  assert.deepEqual(await titles(), [selection, ...skills, tool])
+  const local = 'MCP · local · inspect'
+  const badges = f.locator('.activity-badge')
+  const checkPlugin = async () => {
+    assert.deepEqual(await titles(), [selection, ...skills, read.title, 'local · inspect', 'documentation-service · search_api_reference'])
+    assert.deepEqual(await badges.allInnerTexts(), ['Plugin', 'Skill', 'Skill', 'Skill', 'MCP', 'MCP'])
+    const colors = await badges.evaluateAll(els => els.map(el => getComputedStyle(el).color))
+    assert.equal(new Set(colors).size, 3)
+    assert.equal(colors[1], colors[3])
+    assert.equal(colors[4], colors[5])
+  }
+  assert.deepEqual(await titles(), [selection, 'Read files', ...skills, read.title, local, tool])
+  assert.equal(await badges.count(), 0)
+  await button('Plugin').click()
+  await checkPlugin()
   await f.locator('li.plugin summary').click()
   await f.getByText('Selection alone does not confirm that the plugin ran.').waitFor()
   assert.equal(await f.locator('li.plugin .meta span').innerText(), 'Selected')
@@ -248,17 +257,18 @@ test('plugin sources are visible in both modes and filter independently of event
   const fits = async () => assert.ok(await f.locator('main,nav,.scroll,summary').evaluateAll(
     els => els.every(el => el.scrollWidth <= el.clientWidth)))
   await fits()
-  await button('Skills').click()
-  assert.deepEqual(await titles(), [...skills, read.title])
   await button('Tools').click()
-  assert.deepEqual(await titles(), ['Read files', tool])
+  assert.deepEqual(await titles(), ['Read files', local, tool])
+  assert.equal(await badges.count(), 0)
+  await p.send({ method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } })
+  await f.locator('html[data-theme=dark]').waitFor()
   await button('Switch to detailed view').click()
-  await button('Plugins').click()
-  assert.deepEqual(await titles(), [selection, ...skills, tool])
-  await f.locator('li.tool summary').click()
+  await button('Plugin').click()
+  await checkPlugin()
+  await f.locator('li.tool summary').last().click()
   await f.getByText(/This status describes the wrapper script/).waitFor()
   await fits()
-  assert.deepEqual(await counts.allInnerTexts(), ['2 completed', '1 failed'])
+  assert.deepEqual(await counts.allInnerTexts(), ['3 completed', '1 failed'])
   assert.deepEqual(p.errors, [])
 })
 
@@ -424,7 +434,7 @@ test('scrolling, filters, safe details, narrow dark theme, pause, hide and retry
   await scroll.evaluate(el => el.scrollTop = 20)
   await button('Jump to latest').click()
   assert.ok(await scroll.evaluate(el => el.scrollTop > 100))
-  await button('Skills').click()
+  await button('Plugin').click()
   assert.equal(await f.locator('li').count(), 1)
   await f.locator('summary').click()
   await f.locator('.detail').waitFor()
@@ -684,7 +694,8 @@ test('nested skills, follow-up intervals, history notice and narrow width', asyn
   }) })
   await f.locator('summary').getByText('Run tests').waitFor()
   await f.getByLabel('Select turn').selectOption('t1')
-  await f.getByRole('button', { name: 'Skills' }).click()
+  await f.getByRole('button', { name: 'Plugin', exact: true }).click()
+  assert.equal(await f.locator('.group.skill .branch .activity-badge').innerText(), 'Skill')
   await f.getByRole('button', { name: /Follow latest.*Turn 2/ }).click()
   await f.locator('summary').getByText('Run tests').waitFor()
   assert.deepEqual(p.errors, [])

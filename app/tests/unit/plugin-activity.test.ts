@@ -114,7 +114,7 @@ test('compound reads keep one command outcome and attest only reads required for
     assert.ok(reads.every(e => e.observation && e.parentId === parent.id && e.phase === phase))
     assert.equal(project(events).counts[code ? 'failed' : 'completed'], 1)
     assert.equal(project(events).counts.unknown, 0)
-    assert.equal(rowsFor(project(events), 'skill', false).length, 2)
+    assert.equal(rowsFor(project(events), 'plugin', false).length, 2)
   }
 })
 
@@ -125,7 +125,7 @@ test('a wrapper alone reports requests and linked commands supersede the matchin
     assert.ok(pending.length > 0 && pending.every(e => e.phase === 'skillReadRequested'))
     const view = project(feed(request, command(cmd), done))
     for (const detailed of [false, true]) {
-      const rows = rowsFor(view, 'skill', detailed)
+      const rows = rowsFor(view, 'plugin', detailed)
       assert.equal(rows.length, pending.length)
       assert.ok(rows.every(r => r.entry.item.phase === 'skillReadConfirmed'))
     }
