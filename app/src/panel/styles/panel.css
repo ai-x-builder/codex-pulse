@@ -48,8 +48,6 @@ select { position: absolute; inset: 0; width: 100%; opacity: 0 }
 .waiting, .interrupted { color: var(--amber) }
 .failed, sup.issue { color: var(--red) }
 .elapsed { margin-left: auto; font-size: 16px; font-weight: 550; letter-spacing: .2px }
-.recent { font-size: 12px; margin-top: 5px }
-.recent > :first-child { flex: none; color: var(--muted) }
 nav {
   display: flex; flex-wrap: wrap; gap: 0 clamp(8px, calc(16vw - 40px), 24px); padding: 0 var(--pad);
   border-bottom: 1px solid var(--rule); overflow-x: auto; flex: none;
@@ -137,11 +135,8 @@ footer .phase { font-size: inherit }
 /* The overview always describes the whole selected turn. */
 .overview .line:first-child { gap: 7px }
 .mode { gap: 4px; color: var(--muted); font-size: 11px; padding: 4px 5px; margin-right: -5px }
-.recent { margin: 8px 0 4px }
-.recent .clip { font-size: 13px; font-weight: 550 }
-.recent.focused .clip { color: var(--ink) }
-.recent.focused > :first-child { color: inherit }
 .totals { display: flex; gap: 1px 12px; flex-wrap: wrap; color: var(--muted); font-size: 11.5px }
+.totals:not(:empty) { margin-top: 6px }
 .totals > span { white-space: nowrap }
 .totals .completed::before { content: ''; display: inline-block; margin: 0 5px 2px 0; width: 5px; height: 5px; background: var(--green); border-radius: 50% }
 .plan { margin-top: 7px; color: var(--muted); font-size: 11px }

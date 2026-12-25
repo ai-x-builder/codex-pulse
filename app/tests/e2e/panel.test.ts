@@ -115,6 +115,7 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /mcp_app_|unknown/i)
   assert.equal(await p.frame.locator('li').count(), 2)
   assert.equal(await p.frame.locator('.overview .phase').innerText(), 'Running')
+  assert.doesNotMatch(await p.frame.locator('.overview').innerText(), /Current|Shell · git/)
   assert.equal(await p.frame.locator('li.turn .meta span').innerText(), 'Started')
   assert.doesNotMatch(await p.frame.locator('main').innerText(), /secret-marker|019b1b20/)
   await appendFile(file,
@@ -174,6 +175,7 @@ test('MCP Apps iframe → bundled stdio tools → incremental local rollout → 
   await p.frame.locator('ol').getByText('Turn completed').waitFor()
   assert.equal(await p.frame.locator('li').count(), 3)
   assert.equal(await p.frame.locator('.overview .phase').innerText(), 'Completed')
+  assert.doesNotMatch(await p.frame.locator('.overview').innerText(), /Latest|Shell · git/)
   assert.doesNotMatch(await p.frame.locator('main').innerHTML(), /\p{Script=Han}/u)
   await p.send({ method: 'ui/resource-teardown', params: {}, id: 998 })
   assert.equal((await p.next()).id, 998)
@@ -251,7 +253,8 @@ test('Plugin distinguishes plugins, skills and MCP calls in both modes and theme
     event(7, { title: 'MCP · search_api_reference', pluginName: 'documentation-service',
       family: 'mcp', wrapper: true, status: 'failed' }),
   ]))
-  await f.locator('.recent').getByText('documentation-service · MCP · search_api_reference').waitFor()
+  await f.locator('summary').getByText('documentation-service · MCP · search_api_reference').waitFor()
+  assert.doesNotMatch(await f.locator('.overview').innerText(), /Latest|search_api_reference/)
   const counts = f.getByLabel('Activity counts').locator('span')
   const selection = 'docs · Selected by user'
   const skills = ['docs:check · Instructions read', 'review:check · Instructions read']
@@ -646,7 +649,8 @@ test('compact actions, agent tree, issue drilldown and a stable turn overview in
       status: 'running', durationMs: undefined }),
   ]
   await p.enter(snapshot('alpha', rows))
-  await f.locator('.overview').getByText('Run integration tests').waitFor()
+  await f.locator('summary').getByText('Run integration tests').waitFor()
+  assert.doesNotMatch(await f.locator('.overview').innerText(), /Current|Run integration tests/)
   const counts = f.getByLabel('Activity counts')
   assert.deepEqual(await counts.locator('span').allInnerTexts(), ['8 completed', '2 running', '1 failed'])
   assert.equal(await f.getByRole('progressbar').getAttribute('max'), '5')
@@ -681,6 +685,7 @@ test('compact actions, agent tree, issue drilldown and a stable turn overview in
   await f.getByRole('button', { name: 'Switch to detailed view' }).click()
   assert.equal(await f.locator('li.tool').count(), 9)
   assert.equal(await f.locator('summary').getByText('functions.exec').count(), 2)
+  assert.doesNotMatch(await f.locator('.overview').innerText(), /Current|Run integration tests/)
   assert.equal(await counts.innerText(), saved)
   await f.getByRole('button', { name: 'Switch to compact view' }).click()
   await f.getByRole('button', { name: /Issues/ }).click()
@@ -703,7 +708,9 @@ test('nested skills, follow-up intervals, history notice and narrow width', asyn
     event(5, { status: 'waiting', title: 'Waiting for approval', durationMs: undefined }),
     event(6, { status: 'running', title: 'Run script', durationMs: undefined }),
   ]))
-  await f.locator('.overview').getByText('Waiting for approval').waitFor()
+  await f.locator('summary').getByText('Waiting for approval').waitFor()
+  assert.doesNotMatch(await f.locator('.overview').innerText(), /Waiting for approval/)
+  assert.equal(await f.getByLabel('Activity counts').locator('.waiting').innerText(), '1 waiting')
   assert.equal(await f.getByRole('progressbar').count(), 0)
   assert.equal(await f.locator('.group.skill li').count(), 2)
   assert.match(await f.locator('.group.agent').innerText(), /Follow-up 1/)
@@ -825,7 +832,7 @@ test('compact timestamps use wide space and collapse on narrow screens with long
       status: 'running', durationMs: undefined }),
   ]
   await p.enter(snapshot('alpha', rows))
-  await f.locator('.overview').getByText('Run integration tests').waitFor()
+  await f.locator('summary').getByText('Run integration tests').waitFor()
   assert.equal(await f.locator('li.tool.group').count(), 2)
   assert.equal(await f.locator('summary .offset').first().isVisible(), true)
   assert.deepEqual(await f.locator('li.tool.group .offset').allInnerTexts(), ['+00:23', '+00:35'])

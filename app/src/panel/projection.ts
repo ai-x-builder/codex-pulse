@@ -88,7 +88,6 @@ export function project(events: PulseEvent[]) {
   const counts: Record<Status, number> = {
     completed: 0, running: 0, failed: 0, interrupted: 0, waiting: 0, unknown: 0,
   }
-  let active: PulseEvent | undefined
   const plan = events.findLast(item => item.plan)?.plan
   // Tabs count matching events before grouping, including selections and observations.
   const filterCounts = { plugin: 0, agent: 0, issue: 0 }
@@ -98,10 +97,8 @@ export function project(events: PulseEvent[]) {
     if (problem(item)) filterCounts.issue++
     if (item.kind === 'turn' || item.observation || item.phase === 'skillSelected' || item.phase === 'pluginSelected') continue
     counts[item.status]++
-    if (item.status === 'waiting' || (item.status === 'running' && active?.status !== 'waiting')) active = item
   }
-  const latest = compact.findLast(({ item }) => item.kind !== 'turn') ?? compact.at(-1)
-  return { entries, compact, counts, filterCounts, active, plan, latest: latest?.item }
+  return { entries, compact, counts, filterCounts, plan }
 }
 
 type View = ReturnType<typeof project>

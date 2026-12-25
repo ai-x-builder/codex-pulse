@@ -32,7 +32,7 @@ After either install, open a local conversation and choose **New tab → Open �
   <img src="docs/images/preview-light.webp" alt="Compact timeline with plan progress, three subagents, a failed type check, and running integration tests" width="340">
 </picture>
 
-Pulse loads the thread's history and checks for updates about once a second while visible. The overview shows the current activity, elapsed time, and counts for the whole turn. A plan bar appears only when the log reports steps and their status.
+Pulse loads the thread's history and checks for updates about once a second while visible. The overview shows the turn status, elapsed time, and activity counts. The timeline lists individual events. A plan bar appears only when the log reports steps and their status.
 
 - **Compact** labels common actions such as **Inspect workspace** and **Check types and run tests**. Two consecutive successful file edits collapse into **Edit files · 2 edits**. Other repeated actions group after three successful calls. Expand any group for individual timings or use **Detailed** for the full sequence.
 - **Unknown** means that the log does not establish the outcome. Pulse filters out Codex app notifications and keeps genuine unconfirmed calls visible. Failed, waiting, interrupted, running, and unconfirmed tool calls stay separate.

@@ -136,7 +136,7 @@ test('explicit parents consume the matching command before or after a background
     for (const records of [[start, returned, child], [start, child, returned], [start, started, returned, child]]) {
       const view = project(read(...records))
       assert.deepEqual(view.compact.map(e => [e.item.id, e.item.status, e.via?.id]), [['e2', 'failed', 'e1']])
-      assert.equal(view.active, undefined)
+      assert.equal(view.counts.running, 0)
       assert.equal(view.counts.failed, 1)
     }
     const other = command('unrelated', 'npm test', { process_id: '81' })
@@ -410,7 +410,7 @@ const event = (n: number, patch: Partial<PulseEvent>): PulseEvent => ({
   id: 'e' + n, turnId: 't1', at: n, title: 'Tool', status: 'completed', kind: 'tool', ...patch,
 })
 
-test('counts skip markers, selections and plans, prioritize waits and never change with filters', () => {
+test('counts skip markers, selections and plans and never change with filters', () => {
   const rows = [
     event(0, { kind: 'turn', phase: 'turnStart' }),
     event(1, { kind: 'skill', phase: 'skillSelected', status: 'unknown', skillName: 'review' }),
@@ -420,7 +420,6 @@ test('counts skip markers, selections and plans, prioritize waits and never chan
     event(6, { status: 'interrupted' }), event(7, { status: 'unknown' }),
   ]
   const view = project(rows)
-  assert.equal(view.active, rows[3])
   assert.deepEqual(view.plan, { completed: 2, total: 4 })
   assert.equal(rowsFor(view, 'plugin', false)[0]?.group?.detail, '2 events')
   assert.deepEqual(view.filterCounts, { plugin: 2, agent: 0, issue: 2 })

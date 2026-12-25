@@ -68,7 +68,7 @@ The reader expects an append-only log. It checks file identity, size, change tim
 
 The [panel projection](app/src/panel/projection.ts) works on a single turn after merging updates by event ID. Compact folds a completed wrapper into its verified commands, retaining the wrapper in the expanded evidence. A failed command keeps its own outcome. Detailed shows the separate underlying rows. Logs without sufficient linkage can still show both calls.
 
-Activity counts cover individual operations, including separate agent runs. They exclude redundant wrappers, turn markers, plan updates, selections and observations within a counted command. A standalone skill read counts as a read operation. A waiting action takes priority over other active work in the summary. The optional plan bar uses only structured step counts and never exposes step text.
+Activity counts cover individual operations, including separate agent runs. They exclude redundant wrappers, turn markers, plan updates, selections and observations within a counted command. A standalone skill read counts as a read operation. The optional plan bar uses only structured step counts and never exposes step text.
 
 Both views prefer a linked host record over the corresponding skill or MCP request in a script. Each record replaces at most one observation within that wrapper and turn. File reads match by plugin and skill, separately from direct skill requests and related scripts. MCP requests match by a turn-local alias for the server and method so a later plugin attribution can change the display label without duplicating the request.
 

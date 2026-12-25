@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { ArrowDown, ChevronDown, List, ListTree } from 'lucide-react'
 import type { Snapshot } from '../feed'
 import { statuses, turnDuration } from '../format'
-import { headline, project, rowsFor, type Filter } from '../projection'
+import { project, rowsFor, type Filter } from '../projection'
 import { Timeline } from './Timeline'
 
 const filters: Record<Filter, string> = { all: 'All', plugin: 'Plugin', agent: 'Subagents', issue: 'Issues' }
@@ -20,8 +20,6 @@ export function Session({ data }: { data: Snapshot }) {
   const view = useMemo(() => project(data.events.filter(e => e.turnId === turn?.id)), [data.events, turn?.id])
   const rows = useMemo(() => rowsFor(view, filter, detailed), [view, filter, detailed])
   const { counts, filterCounts, plan } = view
-  const active = turn && ['running', 'waiting'].includes(turn.status) ? view.active : undefined
-  const recent = active ?? view.latest
   const timer = turn && turnDuration(turn, data.updatedAt)
   const modeLabel = detailed ? 'Switch to compact view' : 'Switch to detailed view'
   return <>
@@ -43,10 +41,6 @@ export function Session({ data }: { data: Snapshot }) {
           <span>{detailed ? 'Detailed' : 'Compact'}</span>
         </button>
       </div>
-      {recent && <div className={'line recent' + (active ? ' focused ' + active.status : '')}>
-        <span>{active?.status === 'waiting' ? 'Waiting' : active ? 'Current' : 'Latest'}</span>
-        <span className="clip" title={headline(recent)}>{headline(recent)}</span>
-      </div>}
       <div className="totals" aria-label="Activity counts">
         {Object.entries(counts).map(([state, count]) => count > 0 &&
           <span key={state} className={state}>{count} {state}</span>)}
