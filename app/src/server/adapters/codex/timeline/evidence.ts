@@ -1,5 +1,5 @@
 import type { Action, Status } from '../../../../shared/protocol.js'
-import { commandKey, wrapperCommands } from './commands.js'
+import { literalKey, wrapperCommands } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
 import { parsedReads, shellReads, type Read } from './skill-reads.js'
 import { classify, classifyCompound, parsedAction } from './semantics.js'
@@ -44,8 +44,12 @@ export function status(v: unknown): Status {
   }
 }
 
-export type Skill = Read & { action: 'read' | 'script' }
-type Observation = Read | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
+type SkillRead = Read & { targetDigest?: string }
+export type Skill = SkillRead & {
+  action: 'read' | 'script'
+  alsoBare?: true
+}
+type Observation = SkillRead | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
 export type Tool = {
   title: string
   family?: 'shell' | 'mcp'
@@ -65,7 +69,13 @@ export type Tool = {
 
 function read(args: Fields, via: string): Skill | undefined {
   if (args.resource != null && args.resource !== 'SKILL.md') return
-  return { ...skillIdentity(args.package ?? args.name), action: 'read', via }
+  const target = key(args.package ?? args.name)
+  const identity = skillIdentity(target)
+  // Compare an allowlisted qualifier separately so a host can supply it
+  // later. Filtered qualifiers and revisions stay inside the private key.
+  const literal = identity.pluginName ? target.slice(identity.pluginName.length + 1) : target
+  const targetDigest = identity.name ? literalKey(literal) : undefined
+  return { ...identity, targetDigest, action: 'read', via }
 }
 
 const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd cd npm npx pnpm yarn bun deno ' +
@@ -77,7 +87,7 @@ function shell(command: unknown, cwd?: unknown): Tool {
   const argv = Array.isArray(command) ? command : []
   const line = typeof command === 'string' ? command :
     /(?:^|\/)(?:ba|z)?sh$/.test(key(argv[0])) && /^-[a-z]*c$/.test(key(argv[1])) ? argv[2] : undefined
-  const signature = commandKey(line)
+  const signature = literalKey(line)
   const simple = typeof line === 'string' && line.length <= 4096
   // Ignore a literal working-directory prefix, but never infer an outcome
   // from the first half of a pipeline or an arbitrary list of commands.
@@ -120,6 +130,11 @@ const noticeRecords = new Set([
   'functioncall', 'functioncalloutput', 'customtoolcall', 'customtoolcalloutput', 'dynamictoolcall',
 ])
 
+export function hostPluginId(p: Fields) {
+  const invocation = fields(p.invocation)
+  return p.pluginId ?? p.plugin_id ?? invocation.pluginId ?? invocation.plugin_id
+}
+
 export function identify(p: Fields, type: string): Tool | undefined {
   const invocation = fields(p.invocation)
   const tool = key(p.name ?? p.tool ?? invocation.tool)
@@ -137,12 +152,11 @@ export function identify(p: Fields, type: string): Tool | undefined {
     return { title: '', ignore: true }
   }
   const args = parse(p.arguments ?? invocation.arguments)
-  const pluginId = p.pluginId ?? p.plugin_id ?? invocation.pluginId ?? invocation.plugin_id
   if (['skills.read', 'skills__read'].includes(name) || (server === 'skills' && method === 'read')) {
-    return { title: 'skills.read', skill: read(args, 'skills.read'), pluginName: pluginName(pluginId) }
+    return { title: 'skills.read', skill: read(args, 'skills.read'), pluginName: pluginName(hostPluginId(p)) }
   }
   if (server || type.startsWith('mcptoolcall')) {
-    return mcpTool(server, method, pluginId)
+    return mcpTool(server, method, hostPluginId(p))
   }
   if (['exec_command', 'shell', 'shell_command', 'functions.exec_command'].includes(name)
     || ['commandexecution', 'localshellcall', 'execcommandbegin', 'execcommandend'].includes(type)) {

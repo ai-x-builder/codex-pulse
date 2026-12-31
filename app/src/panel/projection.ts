@@ -38,8 +38,8 @@ export function headline(item: PulseEvent, detailed = false, badge?: Row['badge'
 function distinctObservations(events: PulseEvent[], byId: Map<string, PulseEvent>) {
   if (!events.some(item => item.observation)) return events
   const key = (id: string, item: PulseEvent) => {
-    if (item.kind === 'skill' && item.skillName && item.phase !== 'skillScript') {
-      return JSON.stringify([item.turnId, id, item.family, item.pluginName, item.skillName])
+    if (item.kind === 'skill' && item.family === 'shell' && item.skillName && item.phase !== 'skillScript') {
+      return JSON.stringify([item.turnId, id, item.pluginName, item.skillName])
     }
     if (item.mcpMethodId) return JSON.stringify([item.turnId, id, item.mcpMethodId])
   }
@@ -55,6 +55,12 @@ function distinctObservations(events: PulseEvent[], byId: Map<string, PulseEvent
   }
   return events.filter(item => {
     if (!item.observation || !item.parentId) return true
+    // The adapter links a direct request to its exact host read before
+    // redacting the target. Display names alone cannot establish a match.
+    if (item.kind === 'skill' && !item.family) {
+      const parent = byId.get(item.parentId)
+      return parent?.kind !== 'skill' || parent.turnId !== item.turnId
+    }
     const id = key(item.parentId, item)
     if (!id) return true
     const count = observed.get(id)

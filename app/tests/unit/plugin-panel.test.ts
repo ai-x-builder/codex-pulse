@@ -54,8 +54,9 @@ test('plugin calls retain the plugin and method when compacting adjacent wrapper
   assert.deepEqual(rowsFor(tools, 'plugin', false).map(r => r.id), [standalone.id])
 })
 
-test('skill observations retain the operation and yield only to matching child evidence in both views', () => {
-  const observation = { ...skill, pluginName: 'alpha', observation: true, parentId: 'e1',
+test('file observations retain the operation and yield only to matching child evidence in both views', () => {
+  const file = { ...skill, family: 'shell' } as const
+  const observation = { ...file, pluginName: 'alpha', observation: true, parentId: 'e1',
     status: 'unknown', phase: 'skillReadRequested', title: 'check · Read requested' } as const
   const events = [
     event(1, wrapper), event(2, observation), event(3, { ...observation, pluginName: 'beta' }),
@@ -66,8 +67,8 @@ test('skill observations retain the operation and yield only to matching child e
   assert.equal(initial.counts.completed, 2)
   assert.equal(initial.counts.unknown, 0)
   for (const children of [
-    [event(7, { ...skill, pluginName: 'alpha', parentId: 'e1' })],
-    [event(6, { parentId: 'e1' }), event(7, { ...skill, pluginName: 'alpha', observation: true, parentId: 'e6' })],
+    [event(7, { ...file, pluginName: 'alpha', parentId: 'e1' })],
+    [event(6, { parentId: 'e1' }), event(7, { ...file, pluginName: 'alpha', observation: true, parentId: 'e6' })],
   ]) {
     const view = project([...events, ...children])
     for (const detailed of [false, true]) {

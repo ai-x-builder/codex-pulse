@@ -1,5 +1,5 @@
 import type { Kind, PulseEvent, Status, Turn } from '../../../../shared/protocol.js'
-import { duration, fields, identify, key, ms, result, status, tag } from './evidence.js'
+import { duration, fields, hostPluginId, identify, key, ms, result, status, tag } from './evidence.js'
 import type { Fields, Tool } from './evidence.js'
 import { CommandLinks } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
@@ -11,10 +11,12 @@ type Activity = {
   view?: PulseEvent
   tool?: Tool
   parentId?: string
+  readParentKey?: string
   commandConflict?: boolean
   agentId?: string
   skillName?: string
   pluginName?: string
+  readPlugin?: string
   observation?: true
   plan?: PulseEvent['plan']
   cell?: string
@@ -36,6 +38,7 @@ type State = {
   waiting: Set<string>
   pending: Set<Activity>
   partialStarts: Map<Activity, { signature: string, source?: string }>
+  readLinks: Map<string, Set<Activity> | Map<string, ReadGroup>>
   mcpMethods: Map<string, string>
   readonly commands: CommandLinks
 }
@@ -55,6 +58,88 @@ const unnamedMcp = (type: string, p: Fields) =>
 const isTerminal = (s?: Status) => s === 'completed' || s === 'failed' || s === 'interrupted'
 const elapsed = (a?: number, b?: number) => a != null && b != null && b >= a ? b - a : undefined
 const seconds = (v: unknown) => typeof v === 'number' ? ms(v * 1000) : undefined
+
+function mergeTool(previous: Tool | undefined, next: Tool | undefined, fragment: boolean): Tool | undefined {
+  if (!previous) return next
+  if (!next || (previous.observations && !next.observations)) return previous
+  const skill = previous.skill
+  // A named output can supply the first usable target or another spelling of it.
+  if (next.skill?.via === 'skills.read' && !previous.execution) {
+    if (!skill?.targetDigest) return next
+    if (!next.skill.targetDigest) return previous
+    if (skill.targetDigest === next.skill.targetDigest) {
+      if (skill.pluginName === next.skill.pluginName) return previous
+      if (!skill.pluginName || !next.skill.pluginName) {
+        const qualified = skill.pluginName ? skill : next.skill
+        return { ...next, skill: { ...qualified, alsoBare: true } }
+      }
+    }
+  }
+  return fragment || (skill && !next.skill) ? previous : next
+}
+
+type PluginCalls = { qualified: Set<Activity>, both: Set<Activity>, enriched: Set<Activity> }
+
+// One script, name and revision. Index eligible calls so each update only
+// has to revisit the script's bounded requests, even with many host records.
+class ReadGroup {
+  readonly requests: Activity[] = []
+  private bare = new Set<Activity>()
+  private plugins = new Map<string, PluginCalls>()
+
+  add(request: Activity) {
+    this.requests.push(request)
+    const name = request.pluginName
+    if (name && !this.plugins.has(name)) {
+      this.plugins.set(name, { qualified: new Set(), both: new Set(), enriched: new Set() })
+    }
+  }
+
+  match(call: Activity) {
+    const skill = call.tool?.skill
+    if (!skill?.pluginName || skill.alsoBare) this.bare.add(call)
+    const form = skill?.alsoBare ? 'both' : skill?.pluginName ? 'qualified' : 'enriched'
+    for (const [name, candidates] of this.plugins) {
+      const eligible = name === call.pluginName ? candidates[form] : undefined
+      for (const set of Object.values(candidates)) {
+        if (set === eligible) set.add(call)
+        else set.delete(call)
+      }
+    }
+
+    const matches = new Map<Activity, Activity>()
+    const used = new Set<Activity>()
+    function take(request: Activity, candidates: Set<Activity>) {
+      for (const host of candidates) {
+        if (used.has(host)) continue
+        matches.set(request, host)
+        used.add(host)
+        return true
+      }
+    }
+
+    // A host reporting both spellings prefers the qualified request unless
+    // another host needs it. Metadata alone gives the bare request priority.
+    const bareRequests: Activity[] = []
+    const fallback = new Map<Activity, Set<Activity>>()
+    let available = this.bare.size
+    for (const request of this.requests) {
+      const calls = request.pluginName && this.plugins.get(request.pluginName)
+      if (!calls) bareRequests.push(request)
+      else if (!take(request, calls.qualified)) {
+        if (take(request, calls.both)) available--
+        else fallback.set(request, calls.enriched)
+      }
+    }
+    for (const [request, candidates] of fallback) {
+      if (available <= bareRequests.length) break
+      if (take(request, candidates)) available--
+    }
+    for (const request of bareRequests) take(request, this.bare)
+    // A match that relies on metadata can still move to another plugin.
+    return { matches, settled: !fallback.size && matches.size === this.requests.length }
+  }
+}
 
 /** Reduces one thread. No raw log records, command lines or tool results are retained. */
 export class Timeline {
@@ -109,7 +194,7 @@ export class Timeline {
     const turn: Turn = { id: 't' + number, number, status: 'unknown' }
     const state: State = {
       turn, anonymous: !id, activities: new Map(), ignored, waiting: new Set(), pending: new Set(),
-      commands: new CommandLinks(), partialStarts: new Map(), mcpMethods: new Map(),
+      commands: new CommandLinks(), partialStarts: new Map(), readLinks: new Map(), mcpMethods: new Map(),
     }
     this.turns.set(lookup, state)
     this.active = state
@@ -363,12 +448,34 @@ export class Timeline {
     }
   }
 
-  private reparent(s: State, call: string, parentId?: string) {
-    const child = s.activities.get(call)
-    const v = child?.view
-    if (!child || !v || child.parentId === parentId) return
+  private reparent(s: State, child: Activity, parentId?: string) {
+    if (child.parentId === parentId) return
     child.parentId = parentId
-    this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
+    const v = child.view
+    if (v) this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
+  }
+
+  private linkRead(s: State, owner: Activity, call: Activity) {
+    const groups = s.readLinks.get(owner.id)
+    if (!groups || groups instanceof Set) {
+      // An unseen wrapper or a pending wait can still acquire a script header.
+      if (!owner.view) {
+        const pending = groups ?? new Set<Activity>()
+        pending.add(call)
+        s.readLinks.set(owner.id, pending)
+      }
+      return
+    }
+    const digest = call.tool?.skill?.targetDigest
+    if (!digest) return
+    const group = groups.get(digest)
+    if (!group) return
+    const { matches, settled } = group.match(call)
+    for (const request of group.requests) this.reparent(s, request, matches.get(request)?.id ?? owner.id)
+    if (settled) {
+      groups.delete(digest)
+      if (!groups.size) s.readLinks.delete(owner.id)
+    }
   }
 
   private tool(s: State, id: string, at: number, type: string, tool: Tool | undefined, p: Fields, outer: Fields) {
@@ -400,13 +507,22 @@ export class Timeline {
     }
     const waiting = type.endsWith('approvalrequest') || type === 'requestuserinput'
     const output = outputs.has(type)
+    const fragment = output || waiting || !tool || unnamedMcp(type, p)
     const request = requests.has(type) || type.endsWith('begin') || tag(outer.type) === 'itemstarted'
     if (tool?.invocation && request && !row.view && !isTerminal(row.state)) {
       s.commands.begin(row.id, tool.invocation)
     }
     const parent = key(p.parent_call_id ?? p.parentCallId ?? outer.parent_call_id ?? outer.parentCallId)
     const priorParent = row.parentId
-    if (parent && parent !== id && !row.commandConflict) row.parentId = this.entry(s, 'tool:' + parent).id
+    if (parent && parent !== id && !row.commandConflict) {
+      const parentKey = 'tool:' + parent
+      row.parentId = this.entry(s, parentKey).id
+      // A fragment may name a wait before it identifies the read. Keep the
+      // alias for lookup after resolution, but never displace a known script.
+      if (!row.readParentKey || s.activities.get(row.readParentKey)?.tool?.execution !== 'script') {
+        row.readParentKey = parentKey
+      }
+    }
     // Explicit ownership narrows the match. It still needs to consume the
     // invocation or replace the job that was emitted when the script returned.
     const rawProcessId = p.process_id ?? p.processId
@@ -447,12 +563,20 @@ export class Timeline {
         } else row.parentId ??= owner
       }
     }
+    row.tool = mergeTool(row.tool, tool, fragment)
     const script = output && !row.view && row.tool?.waitCell
       ? s.activities.get('cell:' + row.tool.waitCell) : undefined
-    const facts = request ? undefined : result(p, script?.tool ?? row.tool ?? tool)
+    const facts = request ? undefined : result(p, script?.tool ?? row.tool)
     if (script && facts?.script && (!facts.cell || facts.cell === script.cell)) {
+      const reads = s.readLinks.get(row.id)
+      s.readLinks.delete(row.id)
+      s.activities.set(call, script)
+      if (reads instanceof Set) for (const read of reads) {
+        if (read.parentId !== row.id) continue
+        this.reparent(s, read, script.id)
+        this.linkRead(s, script, read)
+      }
       row = script
-      s.activities.set(call, row)
     } else if (output && !row.view && row.pollTarget && facts?.processResult &&
         (!facts.processId || facts.processId === row.pollTarget.processId)) {
       // Keep the poll's own entry so every replay must pass the same check.
@@ -470,22 +594,18 @@ export class Timeline {
       if (s.waiting.size) this.update(s, { status: 'waiting' })
       else if (s.turn.status === 'waiting') this.update(s, { status: 'running' })
     }
-    // A host MCP item can supply the plugin after the function request.
-    // An anonymous end record must not discard either the name or source.
+    // A fragment can identify the plugin before it identifies the read.
     if (tool?.pluginName) row.pluginName = tool.pluginName
-    if (tool && (!row.tool || (!output && !waiting && !unnamedMcp(type, p)
-        && (!row.tool.skill || tool.skill) && (!row.tool.observations || tool.observations)))) row.tool = tool
+    else row.readPlugin ??= pluginName(hostPluginId(p))
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
       const pid = next === 'completed' ? facts?.processId : undefined
       const background = s.commands.finish(row.id, pid, s.activities.has('process:' + pid))
-      if (background?.unlink && s.activities.get(background.unlink)?.parentId === row.id) {
-        this.reparent(s, background.unlink)
-      }
-      if (background?.matched && !s.activities.get(background.matched)?.parentId) {
-        this.reparent(s, background.matched, row.id)
-      }
+      const unlink = background?.unlink && s.activities.get(background.unlink)
+      const matched = background?.matched && s.activities.get(background.matched)
+      if (unlink && unlink.parentId === row.id) this.reparent(s, unlink)
+      if (matched && !matched.parentId) this.reparent(s, matched, row.id)
       if (background?.create && pid) {
         // The wrapper returned, but the process it reported is still active.
         // Its eventual CommandExecution replaces this same row.
@@ -527,11 +647,18 @@ export class Timeline {
     let title = row.tool.title
     let evidence = row.state === 'waiting' ? 'Input or approval request' : isTerminal(row.state) ? 'Tool result' : 'Tool call'
     const skill = row.tool.skill
-    row.pluginName ??= skill?.pluginName
     let final = row.state ?? 'unknown'
     let phase: PulseEvent['phase']
     if (skill) {
       row.skillName = skill.name
+      if (skill.via === 'skills.read') {
+        row.pluginName = skill.pluginName ?? row.pluginName ?? row.readPlugin
+        const owner = row.readParentKey && s.activities.get(row.readParentKey)
+        if (owner) {
+          row.parentId = owner.id
+          this.linkRead(s, owner, row)
+        }
+      } else row.pluginName ??= skill.pluginName
       let action: string
       if (skill.action === 'script') {
         phase = 'skillScript'
@@ -551,10 +678,12 @@ export class Timeline {
     }
     this.emit(s, row, row.start ?? row.end ?? at, skill ? 'skill' : 'tool', title, final, evidence,
       row.duration ?? elapsed(row.start, row.end), phase)
+    if (!row.tool.observations) return
     // A script result cannot attest individual requests. Only a command
     // that requires every file to succeed can confirm its file reads.
     const confirmed = row.tool.allRequired && row.success && final === 'completed'
-    for (const [index, read] of (row.tool.observations ?? []).entries()) {
+    const requests = new Map<string, ReadGroup>()
+    for (const [index, read] of row.tool.observations.entries()) {
       if ('family' in read) {
         const child = this.entry(s, 'mcp:' + row.id + ':' + index)
         child.parentId = row.id
@@ -568,16 +697,29 @@ export class Timeline {
       if (!read.name) continue
       // A shell command can list the same file more than once. Separate
       // skills.read invocations each have their own place in the batch.
-      const target = read.via === 'tools.skills__read' ? String(index) : (read.pluginName ?? '') + ':' + read.name
-      const child = this.entry(s, 'read:' + row.id + ':' + target)
-      child.parentId = row.id
+      const target = read.targetDigest ? String(index) : (read.pluginName ?? '') + ':' + read.name
+      const key = 'read:' + row.id + ':' + target
+      const child = this.entry(s, key)
+      child.parentId ??= row.id
       child.observation = true
       child.skillName = read.name
       child.pluginName = read.pluginName
+      if (read.targetDigest && !child.view) {
+        const group = requests.get(read.targetDigest) ?? new ReadGroup()
+        group.add(child)
+        requests.set(read.targetDigest, group)
+      }
       this.emit(s, child, row.start ?? row.end ?? at, 'skill',
         read.name + (confirmed ? ' · Instructions read' : ' · Read requested'),
         confirmed ? 'completed' : 'unknown', read.via, undefined,
         confirmed ? 'skillReadConfirmed' : 'skillReadRequested')
+    }
+    if (requests.size) {
+      const calls = s.readLinks.get(row.id)
+      s.readLinks.set(row.id, requests)
+      if (calls instanceof Set) for (const call of calls) {
+        if (call.parentId === row.id) this.linkRead(s, row, call)
+      }
     }
   }
 
