@@ -77,6 +77,8 @@ test('mixed and repeated operations keep command matching without claiming a dir
 })
 
 const mixed = 'helper(dynamic); ' + read
+const plain = 'tools.skills.read({name:"sample:lint"})'
+const actions = 'await tools.skills__list({}); await tools.clock__curr_time({})'
 const sixteenStatements = 'const r = ' + read + '; helper(r);' + 'text(r);'.repeat(14)
 const batch = (size: number) => 'await Promise.all([' + Array(size).fill(read.slice(6)).join(',') + '])'
 
@@ -86,15 +88,30 @@ test('helpers and script actions preserve only direct skill requests in source o
     const name = "sample:check"
     ${read}
     text(await helper({name}, dynamic))
-    const r = await tools.skills.read({name, resource:"SKILL.md"})
     ${read}
-  `, [skill, { package: 'sample:check', resource: 'SKILL.md' }, skill])
+    const r = await tools.skills.read({name, resource:"SKILL.md"})
+  `, [skill, skill, { package: 'sample:check', resource: 'SKILL.md' }])
   compound('await tools.skills__list({}); ' + read, [skill])
+  compound(actions + '; ' + read, [skill])
   compound(shell + '; ' + mixed + '; ' + mcp, [skill])
   compound(mixed + '; for (const p of ["other"]) ' + read +
     '; await Promise.all(["other"].map(async p => await tools.skills.read({name:p})))', [skill])
   compound(sixteenStatements, [skill])
   compound(mixed + '; ' + batch(14), [skill])
+})
+
+test('progress output and empty statements keep requests within the wrapper limits', () => {
+  const skill = { package: 'sample:lint' }
+  compound('text(' + JSON.stringify(read) + '); ' + mixed + '; text(progress)', [skill])
+  compound('const msg = "done"; ' + read + '; text({msg}); ' + batch(14), [skill])
+  compound(';' + read, [skill])
+  compound(';'.repeat(14) + mixed, [skill])
+})
+
+test('unawaited skill calls are requests without a resolved result', () => {
+  const skill = { package: 'sample:lint' }
+  compound(plain, [skill])
+  compound('const r = ' + plain + '; ' + mixed + '; text(' + read.slice(6) + ')', [skill, skill, skill])
 })
 
 test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs without partial observations', () => {
@@ -105,6 +122,12 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs 
     'helper(); if (false) ' + read, 'helper(); false && ' + read, 'helper(); throw error; ' + read,
     mixed + '; const tools = "other"', mixed + '; (' + read + ').slice(0)',
     mixed + '; const name = load("k"); await tools.skills.read({name})',
+    actions, actions + '; ' + read + '; await tools.view_image({})',
+    mixed + '; text(tools)', 'text("done"); ' + read + '; ' + batch(15), ';'.repeat(15) + mixed,
+    mixed + '; const p = ' + plain + '; text(p.contents)', read + '; ' + plain + '.next_cursor',
+    mixed + '; text(' + plain + '.output)', ';' + shell,
+    mixed + '; tools.skills.read({name:dynamic})', mixed + '; ' + mcp.slice(6),
+    'helper({option: (tools.skills__read = other)}); ' + read,
     'const method = load("k"); await tools[method]({package:"sample:lint"})',
     read + '; helper(load())', read + '; helper(tools)', read + '; helper?.()',
     read + '; eval(code)', read + '; Function(code)', read + '; await tools[load()]({})',

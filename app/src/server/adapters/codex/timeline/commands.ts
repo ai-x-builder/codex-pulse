@@ -129,7 +129,7 @@ type Invocation = {
   compound?: true
 }
 
-type Result = 'skill' | 'other' | 'text'
+type Result = 'skill' | 'promise' | 'other' | 'text'
 type Scope = {
   constants: Map<string, string>
   lists: Map<string, string[]>
@@ -144,16 +144,18 @@ function bindingName(node: Node | null, scope: Scope) {
   return name
 }
 
-function isHelperCall(node: Node, scope: Scope) {
+function isHelperCall(node: Node, scope: Scope, printed: boolean) {
+  const safe = (arg: Node) => arg.type === 'Identifier' ? arg.name !== 'tools' : staticValue(arg, scope.constants)
+  if (printed && safe(node)) return node.type !== 'Identifier' || !scope.results.has(node.name)
   const call = node.type === 'AwaitExpression' ? node.argument : node
-  if (call.type !== 'CallExpression' || call.optional) return false
+  if (call.type !== 'CallExpression') return false
   const { callee } = call
   if (callee.type === 'Identifier') {
     if (!bindingName(callee, scope) || callee.name === 'eval' || callee.name === 'Function') return false
-  } else if (callee.type !== 'MemberExpression' || !callee.computed || callee.optional ||
+  } else if (callee.type !== 'MemberExpression' || !callee.computed ||
       callee.object.type !== 'Identifier' || callee.object.name !== 'tools' ||
       callee.property.type !== 'Identifier') return false
-  return call.arguments.every(arg => arg.type === 'Identifier' ? arg.name !== 'tools' : staticValue(arg, scope.constants))
+  return call.arguments.every(safe)
 }
 
 function stringList(node: Node, scope: Scope) {
@@ -190,7 +192,7 @@ export function wrapperCommands(code: unknown,
   if (typeof code !== 'string' || code.length > 24_576 || !code.includes('tools')) return
   const steps: (ReadRequest | string | { line: string, workdir?: string, digest: string })[] = []
   const directReads: ReadRequest[] = []
-  let hasHelper = false
+  let requestOnly = false
   let compound = false
   let directOutput = false
   let action: Action | undefined
@@ -219,7 +221,8 @@ export function wrapperCommands(code: unknown,
       steps.push({ ...command, digest })
     } else {
       const next = scriptAction(method, args, constants)
-      if (!next || (action && next !== action)) return
+      if (!next) return
+      if (action && next !== action) requestOnly = true
       action = next
     }
     return 'other'
@@ -266,9 +269,9 @@ export function wrapperCommands(code: unknown,
     const printed = expr.type === 'CallExpression' && !expr.optional &&
       expr.callee.type === 'Identifier' && expr.callee.name === 'text' && expr.arguments.length === 1
     if (printed && expr.type === 'CallExpression') expr = expr.arguments[0]
-    if (!context && isHelperCall(expr, scope)) {
+    if (!context && isHelperCall(expr, scope, printed)) {
       if (++calls > maxCalls) return
-      hasHelper = true
+      requestOnly = true
       return 'other'
     }
     // A projected value can never attest a process ID. A partial skill
@@ -305,6 +308,11 @@ export function wrapperCommands(code: unknown,
         directOutput = printed && !field && !slice
       }
     } else if (context === 'map' && !printed) value = record(expr, scope)
+    else if (!context && record(expr, scope, true) === 'skill') {
+      requestOnly = true
+      value = 'promise'
+    }
+    if (field && value === 'promise') return
     if (!value || ((field === 'contents' || field === 'next_cursor') && value !== 'skill')) return
     if (slice && !field && value !== 'text') return
     return field ? 'text' : value
@@ -314,6 +322,10 @@ export function wrapperCommands(code: unknown,
     if (body.length > 16) return false
     const context = nested ? 'block' : undefined
     for (const statement of body) {
+      if (statement.type === 'EmptyStatement' && !nested) {
+        requestOnly = true
+        continue
+      }
       if (statement.type === 'ForOfStatement' && !nested && !statement.await) {
         const { left, right, body } = statement
         if (left.type !== 'VariableDeclaration' || left.kind !== 'const' || left.declarations.length !== 1) return false
@@ -363,9 +375,9 @@ export function wrapperCommands(code: unknown,
     if (!statements(body, { constants: new Map(), lists: new Map(), results: new Map() })) return
     directOutput &&= body.length === 1 && body[0].type === 'ExpressionStatement'
   } catch { return }
-  // Helpers can change batch inputs. A sibling action or helper also
-  // prevents the wrapper's result from confirming even a single read.
-  if (hasHelper || (action && steps.length)) {
+  // Helpers can change batch inputs. Keep only direct requests and never
+  // use a mixed script's result to confirm an individual read.
+  if (requestOnly || (action && steps.length)) {
     if (!directReads.length) return
     for (const read of directReads) observe?.(read)
     return { commands: [], directOutput: false, compound: true }
@@ -373,14 +385,12 @@ export function wrapperCommands(code: unknown,
   // Only expose observations once the whole wrapper passes validation.
   // Calls to the two visitors preserve the original interleaving.
   const commands: string[] = []
-  const reads: ReadRequest[] = []
   let mcp: string | undefined
   for (const step of steps) {
     if (typeof step === 'string') {
       mcp = step
       observe?.(step)
     } else if ('package' in step) {
-      reads.push(step)
       observe?.(step)
     } else {
       const summary = describe(step.line, step.workdir)
@@ -388,10 +398,10 @@ export function wrapperCommands(code: unknown,
       commands.push(step.digest)
     }
   }
-  if (steps.length && (compound || (mcp && steps.length > 1) || (reads.length && commands.length))) {
+  if (steps.length && (compound || (mcp && steps.length > 1) || (directReads.length && commands.length))) {
     return { commands, directOutput: false, compound: true }
   }
-  if (reads.length) return { commands, directOutput: false, reads }
+  if (directReads.length) return { commands, directOutput: false, reads: directReads }
   if (mcp) return { commands, directOutput: false, mcp }
   if (commands.length || action) return { commands, directOutput: directOutput && commands.length === 1, action }
 }
