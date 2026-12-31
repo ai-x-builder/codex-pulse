@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commandKey, wrapperCommands } from '../../src/server/adapters/codex/timeline/commands.js'
+import { literalKey, wrapperCommands } from '../../src/server/adapters/codex/timeline/commands.js'
 
 const parse = (code: string) => wrapperCommands(code, () => undefined)
 const read = 'await tools.skills__read({package:"sample:lint"})'
@@ -36,7 +36,7 @@ function compound(code: string, expected: unknown[], commands: string[] = []) {
   const steps: unknown[] = []
   const result = wrapperCommands(code, line => { steps.push('command'); return 'Read file' }, step => steps.push(step))
   assert.deepEqual(steps, expected, code)
-  assert.deepEqual(result, { commands: commands.map(commandKey), directOutput: false, compound: true }, code)
+  assert.deepEqual(result, { commands: commands.map(literalKey), directOutput: false, compound: true }, code)
 }
 
 test('parallel calls, static maps and literal loops retain only ordered skill requests', () => {
@@ -226,7 +226,7 @@ test('every literal command is observed without retaining raw lines or changing 
   const result = wrapperCommands('text(' + shell + '); await tools.exec_command({cmd:"ls"})',
     line => { lines.push(line); return 'Read file' })
   assert.deepEqual(lines, ['cat /private/file', 'ls'])
-  assert.deepEqual(result, { commands: lines.map(commandKey), directOutput: false, action: undefined })
+  assert.deepEqual(result, { commands: lines.map(literalKey), directOutput: false, action: undefined })
   assert.equal(parse('text(' + shell + ')')?.directOutput, true)
   assert.equal(parse('text((' + shell + ').output)')?.directOutput, false)
 })

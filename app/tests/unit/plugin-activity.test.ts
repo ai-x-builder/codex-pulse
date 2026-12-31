@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
 import { filterCountsFor, headline, project, rowsFor } from '../../src/panel/projection.js'
+import type { PulseEvent } from '../../src/shared/protocol.js'
 
 const marker = 'private-fixture'
 const file = (plugin: string, skill: string) =>
@@ -32,6 +33,13 @@ function feed(...records: unknown[]) {
   const { events } = log.drain()
   assert.doesNotMatch(JSON.stringify(events), /private-fixture|plugins\/cache|@market|1\.2\.3|\/tmp\//)
   return events
+}
+
+function update(log: Timeline, previous: PulseEvent[], ...records: unknown[]) {
+  for (const record of records) log.ingest(record)
+  const events = new Map(previous.map(e => [e.id, e]))
+  for (const event of log.drain().events) events.set(event.id, event)
+  return [...events.values()]
 }
 
 test('structured user selections, package names and plugin skill paths have consistent identities', () => {
@@ -181,6 +189,10 @@ const direct = 'text((await tools.skills__read({package:"demo:check"})).contents
 const mixed = 'store("k","v");\n' + direct
 const requested = 'demo:check · Read requested'
 const confirmed = 'demo:check · Instructions read'
+const failed = 'demo:check · Read failed'
+const hostRead = (call_id: string, name: string, extra = {}) => record('response_item', {
+  type: 'function_call', name: 'skills.read', call_id, arguments: { name }, ...extra,
+})
 
 function checkSkillRows(view: ReturnType<typeof project>, expected: [string, string | undefined][]) {
   for (const detailed of [false, true]) {
@@ -284,16 +296,112 @@ test('plugin attribution on the host keeps one row per matching request across u
   const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
   for (const [first, second] of [[request, host], [host, request]]) {
     const log = new Timeline('thread')
-    log.ingest(first)
-    const initial = log.drain().events
-    for (const record of [second, result, done]) log.ingest(record)
-    const updated = log.drain().events
-    const events = [...new Map([...initial, ...updated].map(e => [e.id, e])).values()]
+    const initial = update(log, [], first)
+    const events = update(log, initial, second, result, done)
     const parent = events.find(e => e.wrapper)!
     checkSkillRows(project(events), [[confirmed, parent.id]])
     for (const record of [request, host, result, done]) log.ingest(record)
     assert.deepEqual(log.drain().events, [])
   }
+})
+
+test('named status records retain the requested skill even when only the completion identifies the parent', () => {
+  const request = wrapper(mixed + '; await tools.skills.read({name:"demo:lint"})')
+  const start = hostRead(marker, 'demo:check')
+  const end = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
+    parentCallId: 'wrapped', status: 'failed' })
+  const events = feed(request, start, end, done)
+  const view = project(events)
+  checkSkillRows(view, [['demo:lint · Read requested', events[0].id], [failed, events[0].id]])
+  assert.deepEqual(rowsFor(view, 'issue', false).map(r => headline(r.entry.item)), [failed])
+})
+
+test('only a matching plugin and revision can qualify a bare host name, including late attribution', () => {
+  const request = wrapper('await Promise.all([tools.skills.read({name:"demo:check@abcdef12"})])')
+  const host = hostRead(marker, 'check@abcdef12', { parent_call_id: 'wrapped' })
+  const end = item({ type: 'DynamicToolCall', id: marker, name: 'skills__read', status: 'completed',
+    invocation: { plugin_id: 'demo@market' } })
+  const output = record('response_item', { type: 'function_call_output', call_id: marker,
+    pluginId: 'demo@market', output: contents })
+  for (const events of [feed(request, host, end, done), feed(host, end, request, done), feed(output, host, request, done)]) {
+    checkSkillRows(project(events), [[confirmed, events.find(e => e.wrapper)!.id]])
+    assert.doesNotMatch(JSON.stringify(events), /abcdef12|[a-f0-9]{64}/)
+  }
+  const other = hostRead(marker, 'check@abcdef34', { parent_call_id: 'wrapped', pluginId: 'demo@market' })
+  const events = feed(request, other, output, done)
+  checkSkillRows(project(events), [[requested, events[0].id], [confirmed, events[0].id]])
+})
+
+test('an explicit package wins over host metadata and an exact bare request wins over enrichment', () => {
+  const host = hostRead(marker, 'demo:check', { parent_call_id: 'wrapped', plugin_id: 'other@market' })
+  const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
+  const events = feed(wrapper(mixed + '; await tools.skills.read({name:"other:check"})'), host, result, done)
+  checkSkillRows(project(events), [['other:check · Read requested', events[0].id], [confirmed, events[0].id]])
+
+  const bare = hostRead(marker, 'check', { parent_call_id: 'wrapped', pluginId: 'demo@market' })
+  const request = wrapper(mixed + '; await tools.skills.read({name:"check"})')
+  const second = item({ type: 'McpToolCall', id: 'second', server: 'skills', tool: 'read',
+    parent_call_id: 'wrapped', arguments: { name: 'check' }, status: 'failed' })
+  for (const records of [[request, bare], [bare, request]]) {
+    const log = new Timeline('thread')
+    const first = update(log, [], ...records, result, done)
+    const parent = first.find(e => e.wrapper)!
+    const pending = project(first).entries.find(e => e.item.observation)
+    assert.equal(pending?.item.pluginName, 'demo')
+    checkSkillRows(project(update(log, first, second)), [[confirmed, parent.id], ['check · Read failed', parent.id]])
+  }
+  const late = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
+    pluginId: 'demo@market', status: 'completed', arguments: {} })
+  const delayed = feed(request, hostRead(marker, 'check', { parent_call_id: 'wrapped' }), second, late, done)
+  checkSkillRows(project(delayed), [[confirmed, delayed[0].id], ['check · Read failed', delayed[0].id]])
+})
+
+test('a later qualified call leaves the bare request for the host that still needs it', () => {
+  const request = wrapper(mixed + '; await tools.skills.read({name:"check"}); await tools.skills.read({name:"other:check"})')
+  const calls = ['other', 'demo'].map(plugin => hostRead(plugin, 'check', {
+    pluginId: plugin + '@market', parent_call_id: 'wrapped',
+  }))
+  const exact = item({ type: 'McpToolCall', id: 'exact', server: 'skills', tool: 'read', status: 'failed',
+    parent_call_id: 'wrapped', arguments: { name: 'demo:check' } })
+  const events = feed(request, ...calls, exact, done)
+  const id = events[0].id
+  checkSkillRows(project(events), [['other:check · Read requested', id], [requested, id], [failed, id]])
+})
+
+test('a validated wait transfers an early host read to its script across drains', () => {
+  const wait = record('response_item', { type: 'function_call', name: 'wait', call_id: 'waiter',
+    arguments: { cell_id: '23' } })
+  const host = hostRead(marker, 'demo:check', { parentCallId: 'waiter' })
+  const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
+  const log = new Timeline('thread')
+  const start = [wrapper(mixed), scriptResult('wrapped', 'Script running with cell ID 23'), wait]
+  const initial = update(log, [], ...start, host, result)
+  checkSkillRows(project(initial), [[requested, initial[0].id], [confirmed, undefined]])
+  const events = update(log, initial, scriptResult('waiter'))
+  checkSkillRows(project(events), [[confirmed, initial[0].id]])
+  log.ingest(host)
+  assert.deepEqual(log.drain().events, [])
+  const early = record('response_item', { type: 'function_call_output', call_id: marker,
+    parent_call_id: 'waiter', output: contents })
+  const late = feed(...start, early, scriptResult('waiter'), hostRead(marker, 'demo:check'))
+  checkSkillRows(project(late), [[confirmed, late[0].id]])
+  const mismatch = feed(...start, host, result, scriptResult('waiter', 'Script running with cell ID 24'))
+  checkSkillRows(project(mismatch), [[requested, mismatch[0].id], [confirmed, undefined]])
+})
+
+test('two distinct host outcomes consume repeated requests once across both arrival orders and replay', () => {
+  const child = (id: string, status: string) => item({ type: 'McpToolCall', id, server: 'skills', tool: 'read',
+    parent_call_id: 'wrapped', arguments: { package: 'demo:check' }, status })
+  const early = child('early', 'completed'), late = child('late', 'failed')
+  const request = wrapper(mixed + '; ' + direct)
+  const log = new Timeline('thread')
+  const initial = update(log, [], early, request, done)
+  const id = initial.find(e => e.wrapper)!.id
+  checkSkillRows(project(initial), [[confirmed, id], [requested, id]])
+  const events = update(log, initial, late)
+  checkSkillRows(project(events), [[confirmed, id], [failed, id]])
+  for (const r of [early, request, done, late]) log.ingest(r)
+  assert.deepEqual(log.drain().events, [])
 })
 
 test('Plugin counts the MCP wrapper in Detailed even after Compact folds it into a linked call', () => {

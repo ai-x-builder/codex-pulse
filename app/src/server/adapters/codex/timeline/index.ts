@@ -1,5 +1,5 @@
 import type { Kind, PulseEvent, Status, Turn } from '../../../../shared/protocol.js'
-import { duration, fields, identify, key, ms, result, status, tag } from './evidence.js'
+import { duration, fields, hostPluginId, identify, key, ms, result, status, tag } from './evidence.js'
 import type { Fields, Tool } from './evidence.js'
 import { CommandLinks } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
@@ -15,8 +15,9 @@ type Activity = {
   agentId?: string
   skillName?: string
   pluginName?: string
+  outputPlugin?: string
   observation?: true
-  readRegistered?: true
+  readMatched?: true
   plan?: PulseEvent['plan']
   cell?: string
   processId?: string
@@ -29,7 +30,7 @@ type Activity = {
   success?: boolean
 }
 
-type ReadLinks = { requests: string[], calls: string[] }
+type ReadGroup = { requests: Activity[], bareCalls: Set<Activity> }
 
 type State = {
   turn: Turn
@@ -39,7 +40,7 @@ type State = {
   waiting: Set<string>
   pending: Set<Activity>
   partialStarts: Map<Activity, { signature: string, source?: string }>
-  readLinks: Map<string, ReadLinks>
+  readLinks: Map<string, Set<Activity> | Map<string, ReadGroup>>
   mcpMethods: Map<string, string>
   readonly commands: CommandLinks
 }
@@ -367,29 +368,66 @@ export class Timeline {
     }
   }
 
-  private reparent(s: State, call: string, parentId?: string) {
-    const child = s.activities.get(call)
-    const v = child?.view
-    if (!child || !v || child.parentId === parentId) return
+  private reparent(s: State, child: Activity, parentId?: string) {
+    if (child.parentId === parentId) return
     child.parentId = parentId
-    this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
+    const v = child.view
+    if (v) this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
   }
 
-  // The wrapper and its host calls can arrive in either order. Pair each
-  // occurrence once, retaining the request as evidence under its host call.
-  private linkRead(s: State, row: Activity, digest: string, requestKey?: string) {
-    if (!row.parentId || row.readRegistered) return
-    row.readRegistered = true
-    const key = row.parentId + ':' + digest
-    const links: ReadLinks = s.readLinks.get(key) ?? { requests: [], calls: [] }
-    s.readLinks.set(key, links)
-    if (requestKey) {
-      row.parentId = links.calls[links.requests.length] ?? row.parentId
-      links.requests.push(requestKey)
+  // Host records can precede their wrapper or name a wait whose script
+  // header hasn't arrived yet. Queue them under that provisional owner.
+  private linkRead(s: State, call: Activity) {
+    const owner = call.parentId
+    if (!owner || call.readMatched) return
+    const pending = s.readLinks.get(owner) ?? new Set<Activity>()
+    if (pending instanceof Set) {
+      pending.add(call)
+      s.readLinks.set(owner, pending)
+      return
+    }
+    const skill = call.tool?.skill
+    if (skill?.via !== 'skills.read' || !skill.targetDigest) return
+    const group = pending.get(skill.targetDigest)
+    if (!group) return
+    const { requests, bareCalls } = group
+    const bare = requests.filter(r => !r.pluginName)
+    if (skill.pluginName || !bare.length) {
+      const index = requests.findIndex(r => r.pluginName === call.pluginName)
+      if (index < 0) return
+      this.reparent(s, requests.splice(index, 1)[0], call.id)
+      call.readMatched = true
+    } else bareCalls.add(call)
+    if (bareCalls.size) this.pairBareReads(s, owner, group, bare)
+    if (!requests.length) pending.delete(skill.targetDigest)
+    if (!pending.size) s.readLinks.delete(owner)
+  }
+
+  // An enriched bare host can describe either "check" or "demo:check".
+  // Reserve exact bare matches first. Keep those links provisional while
+  // later attribution or a qualified host can still change the assignment.
+  private pairBareReads(s: State, owner: string, { requests, bareCalls }: ReadGroup, bare: Activity[]) {
+    const hosts = [...bareCalls]
+    const matches = new Map<Activity, Activity>()
+    for (const request of requests) {
+      if (hosts.length <= bare.length) break
+      if (!request.pluginName) continue
+      const index = hosts.findLastIndex(host => host.pluginName === request.pluginName)
+      if (index >= 0) matches.set(request, hosts.splice(index, 1)[0])
+    }
+    for (const request of bare) {
+      const host = hosts.shift()
+      if (host) matches.set(request, host)
+    }
+    for (const request of requests) this.reparent(s, request, matches.get(request)?.id ?? owner)
+    if (matches.size === requests.length || bare.length === requests.length) {
+      for (const host of matches.values()) host.readMatched = true
+      requests.splice(0, matches.size)
+      bareCalls.clear()
     } else {
-      const request = links.requests[links.calls.length]
-      links.calls.push(row.id)
-      if (request) this.reparent(s, request, row.id)
+      // Keep at most one candidate per request. A later host update can
+      // supply a missing qualifier and enter the queue again.
+      for (const excess of hosts.slice(requests.length - matches.size)) bareCalls.delete(excess)
     }
   }
 
@@ -473,8 +511,14 @@ export class Timeline {
       ? s.activities.get('cell:' + row.tool.waitCell) : undefined
     const facts = request ? undefined : result(p, script?.tool ?? row.tool ?? tool)
     if (script && facts?.script && (!facts.cell || facts.cell === script.cell)) {
+      const reads = s.readLinks.get(row.id)
+      s.readLinks.delete(row.id)
       row = script
       s.activities.set(call, row)
+      if (reads instanceof Set) for (const read of reads) {
+        this.reparent(s, read, row.id)
+        this.linkRead(s, read)
+      }
     } else if (output && !row.view && row.pollTarget && facts?.processResult &&
         (!facts.processId || facts.processId === row.pollTarget.processId)) {
       // Keep the poll's own entry so every replay must pass the same check.
@@ -495,19 +539,22 @@ export class Timeline {
     // A host MCP item can supply the plugin after the function request.
     // An anonymous end record must not discard either the name or source.
     if (tool?.pluginName) row.pluginName = tool.pluginName
+    if (output && !tool && (!row.tool || row.tool.skill?.via === 'skills.read')) {
+      row.outputPlugin ??= pluginName(hostPluginId(p))
+      if (!row.tool) this.linkRead(s, row)
+    }
     if (tool && (!row.tool || (!output && !waiting && !unnamedMcp(type, p)
-        && (!row.tool.skill || tool.skill) && (!row.tool.observations || tool.observations)))) row.tool = tool
+        && (!row.tool.skill || (tool.skill && !tool.skill.targetOmitted))
+        && (!row.tool.observations || tool.observations)))) row.tool = tool
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
       const pid = next === 'completed' ? facts?.processId : undefined
       const background = s.commands.finish(row.id, pid, s.activities.has('process:' + pid))
-      if (background?.unlink && s.activities.get(background.unlink)?.parentId === row.id) {
-        this.reparent(s, background.unlink)
-      }
-      if (background?.matched && !s.activities.get(background.matched)?.parentId) {
-        this.reparent(s, background.matched, row.id)
-      }
+      const unlink = background?.unlink && s.activities.get(background.unlink)
+      const matched = background?.matched && s.activities.get(background.matched)
+      if (unlink && unlink.parentId === row.id) this.reparent(s, unlink)
+      if (matched && !matched.parentId) this.reparent(s, matched, row.id)
       if (background?.create && pid) {
         // The wrapper returned, but the process it reported is still active.
         // Its eventual CommandExecution replaces this same row.
@@ -549,12 +596,14 @@ export class Timeline {
     let title = row.tool.title
     let evidence = row.state === 'waiting' ? 'Input or approval request' : isTerminal(row.state) ? 'Tool result' : 'Tool call'
     const skill = row.tool.skill
-    row.pluginName ??= skill?.pluginName
     let final = row.state ?? 'unknown'
     let phase: PulseEvent['phase']
     if (skill) {
       row.skillName = skill.name
-      if (skill.via === 'skills.read' && skill.targetDigest) this.linkRead(s, row, skill.targetDigest)
+      if (skill.via === 'skills.read' && row.parentId) {
+        row.pluginName = skill.pluginName ?? row.pluginName ?? row.outputPlugin
+        this.linkRead(s, row)
+      } else row.pluginName ??= skill.pluginName
       let action: string
       if (skill.action === 'script') {
         phase = 'skillScript'
@@ -574,10 +623,12 @@ export class Timeline {
     }
     this.emit(s, row, row.start ?? row.end ?? at, skill ? 'skill' : 'tool', title, final, evidence,
       row.duration ?? elapsed(row.start, row.end), phase)
+    if (!row.tool.observations) return
     // A script result cannot attest individual requests. Only a command
     // that requires every file to succeed can confirm its file reads.
     const confirmed = row.tool.allRequired && row.success && final === 'completed'
-    for (const [index, read] of (row.tool.observations ?? []).entries()) {
+    const requests = new Map<string, ReadGroup>()
+    for (const [index, read] of row.tool.observations.entries()) {
       if ('family' in read) {
         const child = this.entry(s, 'mcp:' + row.id + ':' + index)
         child.parentId = row.id
@@ -595,7 +646,11 @@ export class Timeline {
       const key = 'read:' + row.id + ':' + target
       const child = this.entry(s, key)
       child.parentId ??= row.id
-      if (read.targetDigest) this.linkRead(s, child, read.targetDigest, key)
+      if (read.targetDigest && !child.view) {
+        const group = requests.get(read.targetDigest) ?? { requests: [], bareCalls: new Set<Activity>() }
+        group.requests.push(child)
+        requests.set(read.targetDigest, group)
+      }
       child.observation = true
       child.skillName = read.name
       child.pluginName = read.pluginName
@@ -603,6 +658,11 @@ export class Timeline {
         read.name + (confirmed ? ' · Instructions read' : ' · Read requested'),
         confirmed ? 'completed' : 'unknown', read.via, undefined,
         confirmed ? 'skillReadConfirmed' : 'skillReadRequested')
+    }
+    if (requests.size) {
+      const calls = s.readLinks.get(row.id)
+      s.readLinks.set(row.id, requests)
+      if (calls instanceof Set) for (const call of calls) this.linkRead(s, call)
     }
   }
 

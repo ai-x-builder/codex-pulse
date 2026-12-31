@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto'
 import { parse, type AnyNode as Node } from 'acorn'
 import type { Action } from '../../../../shared/protocol.js'
 
-// The only thing retained for matching is a digest of an exact literal command.
-// This stays inside the reducer and is never included in the view.
-export function commandKey(line: unknown) {
-  if (typeof line !== 'string' || !line.trim() || line.length > 16_384) return
-  return createHash('sha256').update(line).digest('hex')
+// Exact command lines and Skill targets stay private to the reducer.
+export function literalKey(value: unknown) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 16_384) return
+  return createHash('sha256').update(value).digest('hex')
 }
 
 function literalText(node: Node) {
@@ -229,7 +228,7 @@ export function wrapperCommands(code: unknown,
     } else if (method === 'exec_command') {
       const command = literalCommand(args, scope)
       if (!command) return
-      const digest = commandKey(command.line)
+      const digest = literalKey(command.line)
       if (!digest) return
       steps.push({ ...command, digest })
     } else {
