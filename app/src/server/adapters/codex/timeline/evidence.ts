@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Action, Status } from '../../../../shared/protocol.js'
 import { commandKey, wrapperCommands } from './commands.js'
 import { label, pluginName, skillIdentity, skillPath } from './identifiers.js'
@@ -44,8 +45,9 @@ export function status(v: unknown): Status {
   }
 }
 
-export type Skill = Read & { action: 'read' | 'script' }
-type Observation = Read | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
+type SkillRead = Read & { targetDigest?: string }
+export type Skill = SkillRead & { action: 'read' | 'script' }
+type Observation = SkillRead | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
 export type Tool = {
   title: string
   family?: 'shell' | 'mcp'
@@ -65,7 +67,12 @@ export type Tool = {
 
 function read(args: Fields, via: string): Skill | undefined {
   if (args.resource != null && args.resource !== 'SKILL.md') return
-  return { ...skillIdentity(args.package ?? args.name), action: 'read', via }
+  const target = args.package ?? args.name
+  const identity = skillIdentity(target)
+  // Display labels omit revisions and may gain a plugin from the host.
+  const targetDigest = identity.name && typeof target === 'string'
+    ? createHash('sha256').update(target).digest('hex') : undefined
+  return { ...identity, targetDigest, action: 'read', via }
 }
 
 const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd cd npm npx pnpm yarn bun deno ' +

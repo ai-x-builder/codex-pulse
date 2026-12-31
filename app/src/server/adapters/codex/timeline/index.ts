@@ -16,6 +16,7 @@ type Activity = {
   skillName?: string
   pluginName?: string
   observation?: true
+  readRegistered?: true
   plan?: PulseEvent['plan']
   cell?: string
   processId?: string
@@ -28,6 +29,8 @@ type Activity = {
   success?: boolean
 }
 
+type ReadLinks = { requests: string[], calls: string[] }
+
 type State = {
   turn: Turn
   anonymous: boolean
@@ -36,6 +39,7 @@ type State = {
   waiting: Set<string>
   pending: Set<Activity>
   partialStarts: Map<Activity, { signature: string, source?: string }>
+  readLinks: Map<string, ReadLinks>
   mcpMethods: Map<string, string>
   readonly commands: CommandLinks
 }
@@ -109,7 +113,7 @@ export class Timeline {
     const turn: Turn = { id: 't' + number, number, status: 'unknown' }
     const state: State = {
       turn, anonymous: !id, activities: new Map(), ignored, waiting: new Set(), pending: new Set(),
-      commands: new CommandLinks(), partialStarts: new Map(), mcpMethods: new Map(),
+      commands: new CommandLinks(), partialStarts: new Map(), readLinks: new Map(), mcpMethods: new Map(),
     }
     this.turns.set(lookup, state)
     this.active = state
@@ -371,6 +375,24 @@ export class Timeline {
     this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
   }
 
+  // The wrapper and its host calls can arrive in either order. Pair each
+  // occurrence once, retaining the request as evidence under its host call.
+  private linkRead(s: State, row: Activity, digest: string, requestKey?: string) {
+    if (!row.parentId || row.readRegistered) return
+    row.readRegistered = true
+    const key = row.parentId + ':' + digest
+    const links: ReadLinks = s.readLinks.get(key) ?? { requests: [], calls: [] }
+    s.readLinks.set(key, links)
+    if (requestKey) {
+      row.parentId = links.calls[links.requests.length] ?? row.parentId
+      links.requests.push(requestKey)
+    } else {
+      const request = links.requests[links.calls.length]
+      links.calls.push(row.id)
+      if (request) this.reparent(s, request, row.id)
+    }
+  }
+
   private tool(s: State, id: string, at: number, type: string, tool: Tool | undefined, p: Fields, outer: Fields) {
     const call = 'tool:' + id
     let row = this.entry(s, call)
@@ -532,6 +554,7 @@ export class Timeline {
     let phase: PulseEvent['phase']
     if (skill) {
       row.skillName = skill.name
+      if (skill.via === 'skills.read' && skill.targetDigest) this.linkRead(s, row, skill.targetDigest)
       let action: string
       if (skill.action === 'script') {
         phase = 'skillScript'
@@ -568,9 +591,11 @@ export class Timeline {
       if (!read.name) continue
       // A shell command can list the same file more than once. Separate
       // skills.read invocations each have their own place in the batch.
-      const target = read.via === 'tools.skills__read' ? String(index) : (read.pluginName ?? '') + ':' + read.name
-      const child = this.entry(s, 'read:' + row.id + ':' + target)
-      child.parentId = row.id
+      const target = read.targetDigest ? String(index) : (read.pluginName ?? '') + ':' + read.name
+      const key = 'read:' + row.id + ':' + target
+      const child = this.entry(s, key)
+      child.parentId ??= row.id
+      if (read.targetDigest) this.linkRead(s, child, read.targetDigest, key)
       child.observation = true
       child.skillName = read.name
       child.pluginName = read.pluginName

@@ -259,6 +259,43 @@ test('one host read replaces one mixed-script request only in its own wrapper an
   assert.equal(both.counts.completed, 2)
 })
 
+test('linked reads of different revisions, plugins or skills leave the direct request visible', () => {
+  for (const [target, sibling, pending, completed] of [
+    ['demo:check@22222222', 'demo:check@11111111', requested, confirmed],
+    ['check@22222222', 'check@11111111', 'check · Read requested', 'check · Instructions read'],
+    ['3d:check', '2d:check', 'check · Read requested', 'check · Instructions read'],
+    ['demo:lint', 'demo:check', 'demo:lint · Read requested', confirmed],
+  ]) {
+    const request = wrapper(`const method = load("k"); await tools[method]({package:"${sibling}"});
+      await tools.skills.read({name:"${target}"})`)
+    const host = record('response_item', { type: 'function_call', namespace: 'skills', name: 'read',
+      call_id: marker, parent_call_id: 'wrapped', arguments: { package: sibling } })
+    const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
+    const events = feed(request, host, result, done)
+    assert.doesNotMatch(JSON.stringify(events), /11111111|22222222|3d|2d|[a-f0-9]{64}/)
+    checkSkillRows(project(events), [[pending, events[0].id], [completed, events[0].id]])
+  }
+})
+
+test('plugin attribution on the host keeps one row per matching request across updates in either order', () => {
+  const request = wrapper('helper(); await tools.skills__read({package:"check"})')
+  const host = record('response_item', { type: 'function_call', name: 'skills__read', call_id: marker,
+    parent_call_id: 'wrapped', arguments: { name: 'check' }, invocation: { plugin_id: 'demo@market' } })
+  const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
+  for (const [first, second] of [[request, host], [host, request]]) {
+    const log = new Timeline('thread')
+    log.ingest(first)
+    const initial = log.drain().events
+    for (const record of [second, result, done]) log.ingest(record)
+    const updated = log.drain().events
+    const events = [...new Map([...initial, ...updated].map(e => [e.id, e])).values()]
+    const parent = events.find(e => e.wrapper)!
+    checkSkillRows(project(events), [[confirmed, parent.id]])
+    for (const record of [request, host, result, done]) log.ingest(record)
+    assert.deepEqual(log.drain().events, [])
+  }
+})
+
 test('Plugin counts the MCP wrapper in Detailed even after Compact folds it into a linked call', () => {
   const request = wrapper('text(await tools.mcp__codex_apps__docs__search({}))')
   const host = item({ type: 'McpToolCall', id: 'inner', parent_call_id: 'wrapped',
