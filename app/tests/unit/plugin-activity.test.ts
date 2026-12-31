@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Timeline } from '../../src/server/adapters/codex/timeline/index.js'
+import { upsert } from '../../src/panel/feed.js'
 import { filterCountsFor, headline, project, rowsFor } from '../../src/panel/projection.js'
 import type { PulseEvent } from '../../src/shared/protocol.js'
 
@@ -37,9 +38,7 @@ function feed(...records: unknown[]) {
 
 function update(log: Timeline, previous: PulseEvent[], ...records: unknown[]) {
   for (const record of records) log.ingest(record)
-  const events = new Map(previous.map(e => [e.id, e]))
-  for (const event of log.drain().events) events.set(event.id, event)
-  return [...events.values()]
+  return upsert(previous, log.drain().events, e => e.at)
 }
 
 test('structured user selections, package names and plugin skill paths have consistent identities', () => {
@@ -272,7 +271,9 @@ test('one host read replaces one mixed-script request only in its own wrapper an
 })
 
 test('linked reads of different revisions, plugins or skills leave the direct request visible', () => {
-  for (const [target, sibling, pending, completed] of [
+  for (const [target, sibling, pending, completed, pluginId] of [
+    ['demo:check', 'other:check', requested, 'other:check · Instructions read'],
+    ['demo:check', 'check', requested, 'other:check · Instructions read', 'other@market'],
     ['demo:check@22222222', 'demo:check@11111111', requested, confirmed],
     ['check@22222222', 'check@11111111', 'check · Read requested', 'check · Instructions read'],
     ['3d:check', '2d:check', 'check · Read requested', 'check · Instructions read'],
@@ -281,7 +282,7 @@ test('linked reads of different revisions, plugins or skills leave the direct re
     const request = wrapper(`const method = load("k"); await tools[method]({package:"${sibling}"});
       await tools.skills.read({name:"${target}"})`)
     const host = record('response_item', { type: 'function_call', namespace: 'skills', name: 'read',
-      call_id: marker, parent_call_id: 'wrapped', arguments: { package: sibling } })
+      call_id: marker, parent_call_id: 'wrapped', arguments: { package: sibling }, pluginId })
     const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents })
     const events = feed(request, host, result, done)
     assert.doesNotMatch(JSON.stringify(events), /11111111|22222222|3d|2d|[a-f0-9]{64}/)
@@ -429,7 +430,7 @@ test('two distinct host outcomes consume repeated requests once across both arri
   const log = new Timeline('thread')
   const initial = update(log, [], early, request, done)
   const id = initial.find(e => e.wrapper)!.id
-  checkSkillRows(project(initial), [[confirmed, id], [requested, id]])
+  checkSkillRows(project(initial), [[requested, id], [confirmed, id]])
   const events = update(log, initial, late)
   checkSkillRows(project(events), [[confirmed, id], [failed, id]])
   for (const r of [early, request, done, late]) log.ingest(r)

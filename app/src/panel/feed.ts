@@ -11,7 +11,7 @@ export type Feed = {
   retrying?: boolean
 }
 
-function upsert<T extends {id: string}>(prev: T[], incoming: T[], order: (t: T) => number) {
+export function upsert<T extends {id: string}>(prev: T[], incoming: T[], order: (t: T) => number) {
   if (!incoming.length) return prev
   const byId = new Map(prev.map(item => [item.id, item]))
   for (const row of incoming) byId.set(row.id, row)
