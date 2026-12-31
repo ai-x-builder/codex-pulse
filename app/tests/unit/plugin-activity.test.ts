@@ -309,12 +309,53 @@ test('plugin attribution on the host keeps one row per matching request across u
 test('named status records retain the requested skill even when only the completion identifies the parent', () => {
   const request = wrapper(mixed + '; await tools.skills.read({name:"demo:lint"})')
   const start = hostRead(marker, 'demo:check')
+  for (const args of [undefined, { name: null }, { package: '/tmp/private-fixture' }]) {
+    const end = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
+      parentCallId: 'wrapped', status: 'failed', arguments: args })
+    const events = feed(request, start, end, done)
+    const view = project(events)
+    checkSkillRows(view, [['demo:lint · Read requested', events[0].id], [failed, events[0].id]])
+    assert.deepEqual(rowsFor(view, 'issue', false).map(r => headline(r.entry.item)), [failed])
+  }
+})
+
+test('host qualifiers survive sparse updates without a wrapper link', () => {
+  const end = item({ type: 'McpToolCall', id: 'explicit', server: 'skills', tool: 'read',
+    pluginId: 'provider@market', status: 'failed' })
+  const output = record('response_item', { type: 'function_call_output', call_id: 'bare',
+    invocation: { plugin_id: 'other@market' }, output: contents })
+  const partial = record('event_msg', { type: 'item_started', item: {
+    type: 'DynamicToolCall', id: 'alias', tool: 'read', pluginId: 'peer@market',
+  } })
+  const events = feed(wrapper(mixed), hostRead('explicit', 'demo:check'), end, hostRead('bare', 'check'), output,
+    partial, hostRead('alias', 'check'), done)
+  checkSkillRows(project(events), [
+    [requested, events[0].id], [failed, undefined], ['other:check · Instructions read', undefined],
+    ['peer:check · Read requested', undefined],
+  ])
+})
+
+test('late explicit qualification restores the request previously matched by metadata', () => {
+  const request = wrapper('await Promise.all([' +
+    'tools.skills.read({name:"demo:check"}), tools.skills.read({name:"other:check"})])')
+  const bare = hostRead(marker, 'check', { parent_call_id: 'wrapped', pluginId: 'other@market' })
+  const output = record('response_item', { type: 'function_call_output', call_id: marker, name: 'skills.read',
+    arguments: { package: 'demo:check' }, output: contents }, 20)
   const end = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
-    parentCallId: 'wrapped', status: 'failed' })
-  const events = feed(request, start, end, done)
-  const view = project(events)
-  checkSkillRows(view, [['demo:lint · Read requested', events[0].id], [failed, events[0].id]])
-  assert.deepEqual(rowsFor(view, 'issue', false).map(r => headline(r.entry.item)), [failed])
+    arguments: { name: 'demo:check' }, status: 'completed' })
+  for (const completion of [output, end]) {
+    const log = new Timeline('thread')
+    const initial = update(log, [], request, bare, done)
+    const id = initial[0].id
+    checkSkillRows(project(initial), [[requested, id], ['other:check · Read requested', id]])
+    const events = update(log, initial, completion)
+    checkSkillRows(project(events), [['other:check · Read requested', id], [confirmed, id]])
+    for (const r of [bare, completion]) log.ingest(r)
+    assert.deepEqual(log.drain().events, [])
+  }
+  const onlyOther = wrapper('helper(); await tools.skills.read({name:"other:check"})')
+  const displaced = feed(onlyOther, bare, output, done)
+  checkSkillRows(project(displaced), [['other:check · Read requested', displaced[0].id], [confirmed, displaced[0].id]])
 })
 
 test('only a matching plugin and revision can qualify a bare host name, including late attribution', () => {
@@ -376,16 +417,17 @@ test('a host reporting both spellings of one target can replace only one request
   const qualified = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
     arguments: { package: 'demo:check' }, status: 'completed' })
   for (const records of [[bare, qualified], [qualified, bare]]) {
-    const log = new Timeline('thread')
-    const initial = update(log, [], request, ...records, done)
-    const id = initial[0].id
-    checkSkillRows(project(initial), [['check · Read requested', id], [confirmed, id]])
-    const second = hostRead('second', 'check', { parent_call_id: 'wrapped' })
-    const events = update(log, initial, second)
-    checkSkillRows(project(events), [[confirmed, id], ['check · Read requested', id]])
-    for (const r of [...records, second]) log.ingest(r)
-    assert.deepEqual(log.drain().events, [])
-
+    for (const [target, label] of [['check', 'check · Read requested'], ['demo:check', requested]]) {
+      const log = new Timeline('thread')
+      const initial = update(log, [], request, ...records, done)
+      const id = initial[0].id
+      checkSkillRows(project(initial), [['check · Read requested', id], [confirmed, id]])
+      const second = hostRead('second', target, { parent_call_id: 'wrapped' })
+      const events = update(log, initial, second)
+      checkSkillRows(project(events), [[confirmed, id], [label, id]])
+      for (const r of [...records, second]) log.ingest(r)
+      assert.deepEqual(log.drain().events, [])
+    }
     const late = feed(...records, onlyBare, done)
     checkSkillRows(project(late), [[confirmed, late.find(e => e.wrapper)!.id]])
   }
@@ -408,7 +450,16 @@ test('a validated wait transfers an early host read to its script across drains'
     parent_call_id: 'waiter', output: contents })
   const anonymous = item({ type: 'DynamicToolCall', id: marker, parentCallId: 'waiter',
     pluginId: 'demo@market', status: 'completed' })
+  const partial = record('event_msg', { type: 'item_started', item: {
+    type: 'McpToolCall', id: marker, tool: 'read', parentCallId: 'waiter',
+  } })
+  const complete = item({ type: 'McpToolCall', id: marker, server: 'skills', tool: 'read',
+    arguments: { package: 'demo:check' }, status: 'completed' })
+  const namedOutput = record('response_item', { type: 'function_call_output', call_id: marker,
+    name: 'skills.read', arguments: { name: 'demo:check' }, output: contents })
   for (const records of [
+    [partial, scriptResult('waiter'), complete],
+    [partial, scriptResult('waiter'), namedOutput],
     [early, scriptResult('waiter'), hostRead(marker, 'demo:check')],
     [hostRead(marker, 'demo:check', { parentCallId: 'wrapped' }), early, scriptResult('waiter')],
     [anonymous, scriptResult('waiter'), hostRead(marker, 'check')],
@@ -420,6 +471,15 @@ test('a validated wait transfers an early host read to its script across drains'
   }
   const mismatch = feed(...start, host, result, scriptResult('waiter', 'Script running with cell ID 24'))
   checkSkillRows(project(mismatch), [[requested, mismatch[0].id], [confirmed, undefined]])
+
+  const bare = hostRead(marker, 'check', { parent_call_id: 'wrapped' })
+  const enriched = record('response_item', { type: 'function_call_output', call_id: marker,
+    parent_call_id: 'waiter', pluginId: 'demo@market', output: contents })
+  const rejected = scriptResult('waiter', 'unsupported call: wait')
+  const known = feed(...start, bare, enriched, record('event_msg', { type: 'turn_interrupted' }))
+  checkSkillRows(project(known), [[confirmed, known[0].id]])
+  const replay = feed(...start, bare, enriched, rejected, enriched)
+  checkSkillRows(project(replay), [[confirmed, replay[0].id]])
 })
 
 test('two distinct host outcomes consume repeated requests once across both arrival orders and replay', () => {

@@ -11,14 +11,13 @@ type Activity = {
   view?: PulseEvent
   tool?: Tool
   parentId?: string
-  pendingParent?: string
+  readParentKey?: string
   commandConflict?: boolean
   agentId?: string
   skillName?: string
   pluginName?: string
   readPlugin?: string
   observation?: true
-  readMatched?: true
   plan?: PulseEvent['plan']
   cell?: string
   processId?: string
@@ -30,8 +29,6 @@ type Activity = {
   confirmed?: boolean
   success?: boolean
 }
-
-type ReadGroup = { requests: Activity[], bareCalls: Set<Activity> }
 
 type State = {
   turn: Turn
@@ -64,20 +61,84 @@ const seconds = (v: unknown) => typeof v === 'number' ? ms(v * 1000) : undefined
 
 function mergeTool(previous: Tool | undefined, next: Tool | undefined, fragment: boolean): Tool | undefined {
   if (!previous) return next
-  if (!next || fragment || (previous.observations && !next.observations)) return previous
+  if (!next || (previous.observations && !next.observations)) return previous
   const skill = previous.skill
-  if (!skill) return next
-  if (!next.skill || next.skill.targetForm === 'omitted') return previous
-  // Split and qualified spellings can arrive in either order, even before the wrapper.
-  if (skill.via === 'skills.read' && next.skill.via === skill.via &&
-      skill.targetDigest && skill.targetDigest === next.skill.targetDigest) {
-    if (skill.pluginName === next.skill.pluginName) return previous
-    if (!skill.pluginName || !next.skill.pluginName) {
-      const qualified = skill.pluginName ? skill : next.skill
-      return { ...next, skill: { ...qualified, targetForm: 'both' } }
+  // A named output can supply the first usable target or another spelling of it.
+  if (next.skill?.via === 'skills.read' && !previous.execution) {
+    if (!skill?.targetDigest) return next
+    if (!next.skill.targetDigest) return previous
+    if (skill.targetDigest === next.skill.targetDigest) {
+      if (skill.pluginName === next.skill.pluginName) return previous
+      if (!skill.pluginName || !next.skill.pluginName) {
+        const qualified = skill.pluginName ? skill : next.skill
+        return { ...next, skill: { ...qualified, alsoBare: true } }
+      }
     }
   }
-  return next
+  return fragment || (skill && !next.skill) ? previous : next
+}
+
+type PluginCalls = { qualified: Set<Activity>, both: Set<Activity>, enriched: Set<Activity> }
+
+// One script, name and revision. Index eligible calls so each update only
+// has to revisit the script's bounded requests, even with many host records.
+class ReadGroup {
+  readonly requests: Activity[] = []
+  private bare = new Set<Activity>()
+  private plugins = new Map<string, PluginCalls>()
+
+  add(request: Activity) {
+    this.requests.push(request)
+    const name = request.pluginName
+    if (name && !this.plugins.has(name)) {
+      this.plugins.set(name, { qualified: new Set(), both: new Set(), enriched: new Set() })
+    }
+  }
+
+  match(call: Activity) {
+    const skill = call.tool?.skill
+    if (!skill?.pluginName || skill.alsoBare) this.bare.add(call)
+    const form = skill?.alsoBare ? 'both' : skill?.pluginName ? 'qualified' : 'enriched'
+    for (const [name, candidates] of this.plugins) {
+      const eligible = name === call.pluginName ? candidates[form] : undefined
+      for (const set of Object.values(candidates)) {
+        if (set === eligible) set.add(call)
+        else set.delete(call)
+      }
+    }
+
+    const matches = new Map<Activity, Activity>()
+    const used = new Set<Activity>()
+    function take(request: Activity, candidates: Set<Activity>) {
+      for (const host of candidates) {
+        if (used.has(host)) continue
+        matches.set(request, host)
+        used.add(host)
+        return true
+      }
+    }
+
+    // A host reporting both spellings prefers the qualified request unless
+    // another host needs it. Metadata alone gives the bare request priority.
+    const bareRequests: Activity[] = []
+    const fallback = new Map<Activity, Set<Activity>>()
+    let available = this.bare.size
+    for (const request of this.requests) {
+      const calls = request.pluginName && this.plugins.get(request.pluginName)
+      if (!calls) bareRequests.push(request)
+      else if (!take(request, calls.qualified)) {
+        if (take(request, calls.both)) available--
+        else fallback.set(request, calls.enriched)
+      }
+    }
+    for (const [request, candidates] of fallback) {
+      if (available <= bareRequests.length) break
+      if (take(request, candidates)) available--
+    }
+    for (const request of bareRequests) take(request, this.bare)
+    // A match that relies on metadata can still move to another plugin.
+    return { matches, settled: !fallback.size && matches.size === this.requests.length }
+  }
 }
 
 /** Reduces one thread. No raw log records, command lines or tool results are retained. */
@@ -394,61 +455,26 @@ export class Timeline {
     if (v) this.emit(s, child, v.at, v.kind, v.title, v.status, v.evidence ?? 'Tool call', v.durationMs, v.phase)
   }
 
-  // Host records can precede their wrapper or name a wait whose script
-  // header hasn't arrived yet. Queue them under that provisional owner.
-  private linkRead(s: State, call: Activity) {
-    const owner = call.parentId
-    if (!owner || call.readMatched) return
-    const pending = s.readLinks.get(owner) ?? new Set<Activity>()
-    if (pending instanceof Set) {
-      pending.add(call)
-      s.readLinks.set(owner, pending)
+  private linkRead(s: State, owner: Activity, call: Activity) {
+    const groups = s.readLinks.get(owner.id)
+    if (!groups || groups instanceof Set) {
+      // An unseen wrapper or a pending wait can still acquire a script header.
+      if (!owner.view) {
+        const pending = groups ?? new Set<Activity>()
+        pending.add(call)
+        s.readLinks.set(owner.id, pending)
+      }
       return
     }
-    const skill = call.tool?.skill
-    if (skill?.via !== 'skills.read' || !skill.targetDigest) return
-    const group = pending.get(skill.targetDigest)
+    const digest = call.tool?.skill?.targetDigest
+    if (!digest) return
+    const group = groups.get(digest)
     if (!group) return
-    const { requests, bareCalls } = group
-    const bare = requests.filter(r => !r.pluginName)
-    const index = requests.findIndex(r => r.pluginName === call.pluginName)
-    if (index >= 0 && (skill.targetForm !== 'bare' || !bare.length)) {
-      bareCalls.delete(call)
-      this.reparent(s, requests.splice(index, 1)[0], call.id)
-      call.readMatched = true
-    } else if (bare.length && skill.targetForm !== 'qualified') {
-      bareCalls.add(call)
-    } else return
-    if (bare.length) this.pairBareReads(s, owner, group, bare)
-    if (!requests.length) pending.delete(skill.targetDigest)
-    if (!pending.size) s.readLinks.delete(owner)
-  }
-
-  // An enriched bare host can describe either "check" or "demo:check".
-  // Reserve exact bare matches first. Keep those links provisional while
-  // later attribution or a qualified host can still change the assignment.
-  private pairBareReads(s: State, owner: string, { requests, bareCalls }: ReadGroup, bare: Activity[]) {
-    const hosts = [...bareCalls]
-    const matches = new Map<Activity, Activity>()
-    for (const request of requests) {
-      if (hosts.length <= bare.length) break
-      if (!request.pluginName) continue
-      const index = hosts.findLastIndex(host => host.pluginName === request.pluginName)
-      if (index >= 0) matches.set(request, hosts.splice(index, 1)[0])
-    }
-    for (const request of bare) {
-      const host = hosts.shift()
-      if (host) matches.set(request, host)
-    }
-    for (const request of requests) this.reparent(s, request, matches.get(request)?.id ?? owner)
-    if (matches.size === requests.length || bare.length === requests.length) {
-      for (const host of matches.values()) host.readMatched = true
-      requests.splice(0, matches.size)
-      bareCalls.clear()
-    } else {
-      // Keep at most one candidate per request. A later host update can
-      // supply a missing qualifier and enter the queue again.
-      for (const excess of hosts.slice(requests.length - matches.size)) bareCalls.delete(excess)
+    const { matches, settled } = group.match(call)
+    for (const request of group.requests) this.reparent(s, request, matches.get(request)?.id ?? owner.id)
+    if (settled) {
+      groups.delete(digest)
+      if (!groups.size) s.readLinks.delete(owner.id)
     }
   }
 
@@ -486,15 +512,16 @@ export class Timeline {
     if (tool?.invocation && request && !row.view && !isTerminal(row.state)) {
       s.commands.begin(row.id, tool.invocation)
     }
-    // A wait may resolve between an anonymous fragment and the first
-    // named read. Look up its alias again when the read becomes known.
     const parent = key(p.parent_call_id ?? p.parentCallId ?? outer.parent_call_id ?? outer.parentCallId)
-      || (tool?.skill?.via === 'skills.read' && row.pendingParent)
     const priorParent = row.parentId
     if (parent && parent !== id && !row.commandConflict) {
-      const owner = this.entry(s, 'tool:' + parent)
-      if (!row.readMatched || owner.view) row.parentId = owner.id
-      row.pendingParent = fragment && !owner.view && !row.tool?.skill && !tool?.skill ? parent : undefined
+      const parentKey = 'tool:' + parent
+      row.parentId = this.entry(s, parentKey).id
+      // A fragment may name a wait before it identifies the read. Keep the
+      // alias for lookup after resolution, but never displace a known script.
+      if (!row.readParentKey || s.activities.get(row.readParentKey)?.tool?.execution !== 'script') {
+        row.readParentKey = parentKey
+      }
     }
     // Explicit ownership narrows the match. It still needs to consume the
     // invocation or replace the job that was emitted when the script returned.
@@ -536,18 +563,20 @@ export class Timeline {
         } else row.parentId ??= owner
       }
     }
+    row.tool = mergeTool(row.tool, tool, fragment)
     const script = output && !row.view && row.tool?.waitCell
       ? s.activities.get('cell:' + row.tool.waitCell) : undefined
-    const facts = request ? undefined : result(p, script?.tool ?? row.tool ?? tool)
+    const facts = request ? undefined : result(p, script?.tool ?? row.tool)
     if (script && facts?.script && (!facts.cell || facts.cell === script.cell)) {
       const reads = s.readLinks.get(row.id)
       s.readLinks.delete(row.id)
-      row = script
-      s.activities.set(call, row)
+      s.activities.set(call, script)
       if (reads instanceof Set) for (const read of reads) {
-        this.reparent(s, read, row.id)
-        this.linkRead(s, read)
+        if (read.parentId !== row.id) continue
+        this.reparent(s, read, script.id)
+        this.linkRead(s, script, read)
       }
+      row = script
     } else if (output && !row.view && row.pollTarget && facts?.processResult &&
         (!facts.processId || facts.processId === row.pollTarget.processId)) {
       // Keep the poll's own entry so every replay must pass the same check.
@@ -565,11 +594,9 @@ export class Timeline {
       if (s.waiting.size) this.update(s, { status: 'waiting' })
       else if (s.turn.status === 'waiting') this.update(s, { status: 'running' })
     }
-    // A host MCP item can supply the plugin after the function request.
-    // An anonymous end record must not discard either the name or source.
+    // A fragment can identify the plugin before it identifies the read.
     if (tool?.pluginName) row.pluginName = tool.pluginName
-    else if (fragment) row.readPlugin ??= pluginName(hostPluginId(p))
-    row.tool = mergeTool(row.tool, tool, fragment)
+    else row.readPlugin ??= pluginName(hostPluginId(p))
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
@@ -624,9 +651,13 @@ export class Timeline {
     let phase: PulseEvent['phase']
     if (skill) {
       row.skillName = skill.name
-      if (skill.via === 'skills.read' && row.parentId) {
+      if (skill.via === 'skills.read') {
         row.pluginName = skill.pluginName ?? row.pluginName ?? row.readPlugin
-        this.linkRead(s, row)
+        const owner = row.readParentKey && s.activities.get(row.readParentKey)
+        if (owner) {
+          row.parentId = owner.id
+          this.linkRead(s, owner, row)
+        }
       } else row.pluginName ??= skill.pluginName
       let action: string
       if (skill.action === 'script') {
@@ -670,14 +701,14 @@ export class Timeline {
       const key = 'read:' + row.id + ':' + target
       const child = this.entry(s, key)
       child.parentId ??= row.id
-      if (read.targetDigest && !child.view) {
-        const group = requests.get(read.targetDigest) ?? { requests: [], bareCalls: new Set<Activity>() }
-        group.requests.push(child)
-        requests.set(read.targetDigest, group)
-      }
       child.observation = true
       child.skillName = read.name
       child.pluginName = read.pluginName
+      if (read.targetDigest && !child.view) {
+        const group = requests.get(read.targetDigest) ?? new ReadGroup()
+        group.add(child)
+        requests.set(read.targetDigest, group)
+      }
       this.emit(s, child, row.start ?? row.end ?? at, 'skill',
         read.name + (confirmed ? ' · Instructions read' : ' · Read requested'),
         confirmed ? 'completed' : 'unknown', read.via, undefined,
@@ -686,7 +717,9 @@ export class Timeline {
     if (requests.size) {
       const calls = s.readLinks.get(row.id)
       s.readLinks.set(row.id, requests)
-      if (calls instanceof Set) for (const call of calls) this.linkRead(s, call)
+      if (calls instanceof Set) for (const call of calls) {
+        if (call.parentId === row.id) this.linkRead(s, row, call)
+      }
     }
   }
 
