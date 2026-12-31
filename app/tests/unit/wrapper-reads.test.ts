@@ -82,6 +82,14 @@ const actions = 'await tools.skills__list({}); await tools.clock__curr_time({})'
 const sixteenStatements = 'const r = ' + read + '; helper(r);' + 'text(r);'.repeat(14)
 const batch = (size: number) => 'await Promise.all([' + Array(size).fill(read.slice(6)).join(',') + '])'
 
+function reusedBatches(size: number) {
+  const start = 'const p = ' + plain + '; await Promise.all(['
+  return [
+    start + Array(size).fill('p').join(',') + '])',
+    start + Array(size).fill('"a"').join(',') + '].map(name => p))',
+  ]
+}
+
 test('helpers and script actions preserve only direct skill requests in source order', () => {
   const skill = { package: 'sample:lint' }
   compound(`
@@ -126,6 +134,28 @@ test('consuming a saved promise preserves the original request without spending 
     'for (const name of ["a"]) text((await p).contents.slice(1))',
     batch(13) + '; await p',
   ]) compound(code + use, expected)
+  for (const input of reusedBatches(16)) compound(input, [{ package: 'sample:lint' }])
+})
+
+test('awaiting a saved helper result leaves direct requests independent of the helper', () => {
+  const expected = [{ package: 'sample:lint' }]
+  compound('const p = tools[method]({}); await p; ' + mixed, expected)
+  compound('const p = text("progress"); await p; ' + read, expected)
+  compound(mixed + '; const p = helper(-1); await Promise.all([p, await p]); ' + batch(13), expected)
+})
+
+test('aliases retain promise and resolved result types through projections and map returns', () => {
+  const expected = [{ package: 'sample:lint' }]
+  const saved = 'const p = ' + plain + '; const q = p; '
+  compound(saved + 'const r = await q; const s = r.contents; text(s.slice(1))', expected)
+  compound(saved + 'const rows = await Promise.all([q]); const r = rows[0]; text(r.contents)', expected)
+  compound(saved + 'const [r] = await Promise.all([q]); const s = r.next_cursor; text(s)', expected)
+  compound(saved + 'await Promise.all(["a"].map(async x => { const r = await q; return r.contents }))', expected)
+  compound(saved + 'const rows = await Promise.all([q]); ' +
+    'const [s] = await Promise.all(["a"].map(x => rows[0].contents)); text(s.slice(1))', expected)
+  compound('const r = ' + read + '; const s = r.contents; text(s)', expected)
+  compound(read + '; await Promise.all(["a"].map(async name => {' +
+    'const r = await tools.skills.read({name}); const s = r.next_cursor.slice(1); return s }))', expected)
 })
 
 test('plain tool siblings contribute no shell, MCP or action evidence', () => {
@@ -168,6 +198,10 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs 
     mixed + '; tools.skills.read({name:dynamic})', mixed + '; tools.mcp__demo__find({value:load()})',
     mixed + '; await missing', mixed + '; await Promise.all([missing])',
     'const p = ' + plain + '; await Promise.all(["a"].map(name => p.contents))',
+    mixed + '; const p = helper(data); const r = await p; const s = r.contents',
+    mixed + '; const p = ' + plain + '; const q = p; const s = q.next_cursor',
+    mixed + '; const rows = ' + batch(1) + '; const s = rows[1].contents',
+    mixed + '; await Promise.all(["a"].map(x => {}))',
     read + '; const p = ' + shell.slice(6) + '; text(p.output)',
     read + '; const p = ' + mcp.slice(6) + '; text((await p).contents)',
     read + '; ' + shell.slice(6) + '; ' + batch(15),
@@ -212,7 +246,7 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs 
     'await Promise.all(["a"].map(async p => { await Promise.all([' + read + ']) }))',
     'const r = await Promise.all([' + read + ']); text(r[i].contents)',
     'const r = await Promise.all([' + read + ']); text(r[1].contents)',
-    batch(17),
+    batch(17), ...reusedBatches(17),
     'for (const p of [' + Array(9).fill('"a"').join(',') + ']) { ' + read + '; ' + mcp + ' }',
   ]) {
     const result = wrapperCommands(code, () => { steps.push('command'); return undefined }, step => steps.push(step))

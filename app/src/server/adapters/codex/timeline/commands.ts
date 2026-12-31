@@ -146,6 +146,14 @@ function bindingName(node: Node | null, scope: Scope) {
   return name
 }
 
+function savedResult(node: Node, scope: Scope) {
+  if (node.type === 'Identifier') return scope.results.get(node.name)
+  if (node.type !== 'MemberExpression' || !node.computed || node.optional || node.object.type !== 'Identifier') return
+  const values = scope.results.get(node.object.name)
+  const index = scope.literalNumber(node.property)
+  if (Array.isArray(values) && index != null) return values[index]
+}
+
 function isHelperCall(node: Node, scope: Scope, printed: boolean) {
   const safe = (arg: Node) => arg.type === 'Identifier' ? arg.name !== 'tools' : staticValue(arg, scope)
   if (printed && safe(node)) return node.type !== 'Identifier' || !scope.results.has(node.name)
@@ -275,26 +283,27 @@ export function wrapperCommands(code: unknown,
       for (const value of values) {
         const local = iteration(scope, name, value)
         if (!statements(prefix, local, true)) return
+        if (!expr && !local.usedPromise) return
         const result = expr ? expression(expr, local, 'map') : 'other'
-        if (!result || Array.isArray(result) || !local.usedPromise) return
-        results.push(result)
+        if (!result || Array.isArray(result)) return
+        if (!local.usedPromise) requestOnly = true
+        // Promise.all unwraps a returned promise only after the callback has evaluated its projections.
+        results.push(typeof result === 'object' ? result.promise : result)
       }
     }
     return results
   }
 
-  function expression(expr: Node, scope: Scope, context?: 'map' | 'block'): Result | Result[] | undefined {
-    const output = !context && expr.type === 'AwaitExpression' ? expr.argument : expr
+  function expression(source: Node, scope: Scope, context?: 'map' | 'block'): Result | Result[] | undefined {
+    const output = !context && source.type === 'AwaitExpression' ? source.argument : source
     const printed = output.type === 'CallExpression' && !output.optional &&
       output.callee.type === 'Identifier' && output.callee.name === 'text' && output.arguments.length === 1
-    if (printed) {
-      if (output !== expr) requestOnly = true
-      expr = output.arguments[0]
-    }
+    if (printed && output !== source) requestOnly = true
+    let expr = printed ? output.arguments[0] : source
     if (!context && isHelperCall(expr, scope, printed)) {
       if (++calls > maxCalls) return
       requestOnly = true
-      return 'other'
+      return source.type === 'AwaitExpression' ? 'other' : { promise: 'other' }
     }
     // A projected value can never attest a process ID. A partial skill
     // response may establish a request, but never a confirmed read.
@@ -312,13 +321,9 @@ export function wrapperCommands(code: unknown,
       expr = expr.object
     }
     let value: Result | Result[] | undefined
-    if (expr.type === 'Identifier' && printed) {
-      value = scope.results.get(expr.name)
-    } else if (expr.type === 'MemberExpression' && expr.computed && !expr.optional && printed &&
-        expr.object.type === 'Identifier') {
-      const batchResults = scope.results.get(expr.object.name)
-      const index = literalNumber(expr.property)
-      if (Array.isArray(batchResults) && index != null) value = batchResults[index]
+    if (expr.type === 'Identifier' || expr.type === 'MemberExpression') {
+      if (!printed) requestOnly = true
+      value = savedResult(expr, scope)
     } else if (expr.type === 'AwaitExpression') {
       const call = expr.argument
       const owner = receiver(call, 'all')
@@ -330,8 +335,6 @@ export function wrapperCommands(code: unknown,
         directOutput = printed && !field && !slice
       }
     } else if (context === 'map' && !printed) {
-      // Promise.all resolves a returned binding only after the callback's field access.
-      if (field && expr.type === 'Identifier') return
       value = resolve(expr, scope)
     } else if (!context) {
       const promise = record(expr, scope, true)
