@@ -11,11 +11,12 @@ type Activity = {
   view?: PulseEvent
   tool?: Tool
   parentId?: string
+  pendingParent?: string
   commandConflict?: boolean
   agentId?: string
   skillName?: string
   pluginName?: string
-  outputPlugin?: string
+  readPlugin?: string
   observation?: true
   readMatched?: true
   plan?: PulseEvent['plan']
@@ -60,6 +61,24 @@ const unnamedMcp = (type: string, p: Fields) =>
 const isTerminal = (s?: Status) => s === 'completed' || s === 'failed' || s === 'interrupted'
 const elapsed = (a?: number, b?: number) => a != null && b != null && b >= a ? b - a : undefined
 const seconds = (v: unknown) => typeof v === 'number' ? ms(v * 1000) : undefined
+
+function mergeTool(previous: Tool | undefined, next: Tool | undefined, fragment: boolean): Tool | undefined {
+  if (!previous) return next
+  if (!next || fragment || (previous.observations && !next.observations)) return previous
+  const skill = previous.skill
+  if (!skill) return next
+  if (!next.skill || next.skill.targetForm === 'omitted') return previous
+  // Split and qualified spellings can arrive in either order, even before the wrapper.
+  if (skill.via === 'skills.read' && next.skill.via === skill.via &&
+      skill.targetDigest && skill.targetDigest === next.skill.targetDigest) {
+    if (skill.pluginName === next.skill.pluginName) return previous
+    if (!skill.pluginName || !next.skill.pluginName) {
+      const qualified = skill.pluginName ? skill : next.skill
+      return { ...next, skill: { ...qualified, targetForm: 'both' } }
+    }
+  }
+  return next
+}
 
 /** Reduces one thread. No raw log records, command lines or tool results are retained. */
 export class Timeline {
@@ -392,13 +411,15 @@ export class Timeline {
     if (!group) return
     const { requests, bareCalls } = group
     const bare = requests.filter(r => !r.pluginName)
-    if (skill.pluginName || !bare.length) {
-      const index = requests.findIndex(r => r.pluginName === call.pluginName)
-      if (index < 0) return
+    const index = requests.findIndex(r => r.pluginName === call.pluginName)
+    if (index >= 0 && (skill.targetForm !== 'bare' || !bare.length)) {
+      bareCalls.delete(call)
       this.reparent(s, requests.splice(index, 1)[0], call.id)
       call.readMatched = true
-    } else bareCalls.add(call)
-    if (bareCalls.size) this.pairBareReads(s, owner, group, bare)
+    } else if (bare.length && skill.targetForm !== 'qualified') {
+      bareCalls.add(call)
+    } else return
+    if (bare.length) this.pairBareReads(s, owner, group, bare)
     if (!requests.length) pending.delete(skill.targetDigest)
     if (!pending.size) s.readLinks.delete(owner)
   }
@@ -460,13 +481,21 @@ export class Timeline {
     }
     const waiting = type.endsWith('approvalrequest') || type === 'requestuserinput'
     const output = outputs.has(type)
+    const fragment = output || waiting || !tool || unnamedMcp(type, p)
     const request = requests.has(type) || type.endsWith('begin') || tag(outer.type) === 'itemstarted'
     if (tool?.invocation && request && !row.view && !isTerminal(row.state)) {
       s.commands.begin(row.id, tool.invocation)
     }
+    // A wait may resolve between an anonymous fragment and the first
+    // named read. Look up its alias again when the read becomes known.
     const parent = key(p.parent_call_id ?? p.parentCallId ?? outer.parent_call_id ?? outer.parentCallId)
+      || (tool?.skill?.via === 'skills.read' && row.pendingParent)
     const priorParent = row.parentId
-    if (parent && parent !== id && !row.commandConflict) row.parentId = this.entry(s, 'tool:' + parent).id
+    if (parent && parent !== id && !row.commandConflict) {
+      const owner = this.entry(s, 'tool:' + parent)
+      if (!row.readMatched || owner.view) row.parentId = owner.id
+      row.pendingParent = fragment && !owner.view && !row.tool?.skill && !tool?.skill ? parent : undefined
+    }
     // Explicit ownership narrows the match. It still needs to consume the
     // invocation or replace the job that was emitted when the script returned.
     const rawProcessId = p.process_id ?? p.processId
@@ -539,13 +568,8 @@ export class Timeline {
     // A host MCP item can supply the plugin after the function request.
     // An anonymous end record must not discard either the name or source.
     if (tool?.pluginName) row.pluginName = tool.pluginName
-    if (output && !tool && (!row.tool || row.tool.skill?.via === 'skills.read')) {
-      row.outputPlugin ??= pluginName(hostPluginId(p))
-      if (!row.tool) this.linkRead(s, row)
-    }
-    if (tool && (!row.tool || (!output && !waiting && !unnamedMcp(type, p)
-        && (!row.tool.skill || (tool.skill && !tool.skill.targetOmitted))
-        && (!row.tool.observations || tool.observations)))) row.tool = tool
+    else if (fragment) row.readPlugin ??= pluginName(hostPluginId(p))
+    row.tool = mergeTool(row.tool, tool, fragment)
     if (waiting && !row.tool) row.tool = { title: type === 'requestuserinput' ? 'Waiting for input' : 'Waiting for approval' }
     row.start ??= ms(outer.started_at_ms ?? p.startedAtMs) ?? (request || waiting ? at : undefined)
     if (row.tool?.invocation && !request && next !== 'running' && next !== 'waiting') {
@@ -601,7 +625,7 @@ export class Timeline {
     if (skill) {
       row.skillName = skill.name
       if (skill.via === 'skills.read' && row.parentId) {
-        row.pluginName = skill.pluginName ?? row.pluginName ?? row.outputPlugin
+        row.pluginName = skill.pluginName ?? row.pluginName ?? row.readPlugin
         this.linkRead(s, row)
       } else row.pluginName ??= skill.pluginName
       let action: string

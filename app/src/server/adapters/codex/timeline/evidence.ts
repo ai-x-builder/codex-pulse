@@ -45,7 +45,10 @@ export function status(v: unknown): Status {
 }
 
 type SkillRead = Read & { targetDigest?: string }
-export type Skill = SkillRead & { action: 'read' | 'script', targetOmitted?: boolean }
+export type Skill = SkillRead & {
+  action: 'read' | 'script'
+  targetForm?: 'omitted' | 'bare' | 'qualified' | 'both'
+}
 type Observation = SkillRead | { family: 'mcp', title: string, pluginName?: string, mcpMethod?: string }
 export type Tool = {
   title: string
@@ -66,14 +69,14 @@ export type Tool = {
 
 function read(args: Fields, via: string): Skill | undefined {
   if (args.resource != null && args.resource !== 'SKILL.md') return
-  if (!('package' in args) && !('name' in args)) return { name: '', action: 'read', via, targetOmitted: true }
+  if (!('package' in args) && !('name' in args)) return { name: '', action: 'read', via, targetForm: 'omitted' }
   const target = key(args.package ?? args.name)
   const identity = skillIdentity(target)
   // Compare an allowlisted qualifier separately so a host can supply it
   // later. Filtered qualifiers and revisions stay inside the private key.
   const literal = identity.pluginName ? target.slice(identity.pluginName.length + 1) : target
   const targetDigest = identity.name ? literalKey(literal) : undefined
-  return { ...identity, targetDigest, action: 'read', via }
+  return { ...identity, targetDigest, targetForm: identity.pluginName ? 'qualified' : 'bare', action: 'read', via }
 }
 
 const programs = new Set(('cat head tail sed grep rg awk find fd ls tree git pwd cd npm npx pnpm yarn bun deno ' +
