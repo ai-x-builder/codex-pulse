@@ -114,6 +114,45 @@ test('unawaited skill calls are requests without a resolved result', () => {
   compound('const r = ' + plain + '; ' + mixed + '; text(' + read.slice(6) + ')', [skill, skill, skill])
 })
 
+test('consuming a saved promise preserves the original request without spending another call', () => {
+  const code = mixed + '; const p = tools.skills.read({name:"sample:check"}); '
+  const expected = [{ package: 'sample:lint' }, { package: 'sample:check' }]
+  for (const use of [
+    'await p; text(await p); text((await p).output)',
+    'const r = await p; text(r.next_cursor); const s = (await p).contents; text(s.slice(1))',
+    'const [a,b] = await Promise.all([p, await p]); text(a.contents); text(b.next_cursor)',
+    'await Promise.all(["a"].map(name => p))',
+    'await Promise.all(["a","b"].map(async name => (await p).contents))',
+    'for (const name of ["a"]) text((await p).contents.slice(1))',
+    batch(13) + '; await p',
+  ]) compound(code + use, expected)
+})
+
+test('plain tool siblings contribute no shell, MCP or action evidence', () => {
+  const skill = { package: 'sample:lint' }
+  compound('tools.clock__curr_time({}); ' + read, [skill])
+  compound(mixed + '; ' + mcp.slice(6), [skill])
+  compound('const p = ' + shell.slice(6) + '; ' + read + '; text((await p).output)', [skill])
+  compound('text(' + mcp.slice(6) + '); ' + read + '; ' + batch(14), [skill])
+})
+
+test('awaited output validates progress and direct reads without granting a direct return', () => {
+  const skill = { package: 'sample:lint' }
+  compound('await text("done"); ' + read + '; ' + batch(14), [skill])
+  compound('await text((' + read + ').contents)', [skill])
+  compound('await text(' + plain + '); await text(await helper(data))', [skill])
+})
+
+test('signed numeric data stays request-only and slice bounds and indexes stay integral', () => {
+  const skill = { package: 'sample:lint' }
+  compound('text(-1); helper([+0.5]); tools[method]({delta:-1e2}); ' + read, [skill])
+  compound('await tools.skills__read({name:"sample:lint", offset:-1})', [skill])
+  compound('await tools.exec_command({cmd:"ls", yield_time_ms:+1}); ' + read, [skill])
+  compound('await tools.mcp__demo__find({limits:[-2]}); ' + read, [skill])
+  compound('const r = ' + read + '; text(r.contents.slice(-2,+3))', [skill])
+  compound(read + '; const rows = ' + batch(1) + '; text(rows[+0].contents)', [skill])
+})
+
 test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs without partial observations', () => {
   const steps: unknown[] = []
   for (const code of [
@@ -126,7 +165,18 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs 
     mixed + '; text(tools)', 'text("done"); ' + read + '; ' + batch(15), ';'.repeat(15) + mixed,
     mixed + '; const p = ' + plain + '; text(p.contents)', read + '; ' + plain + '.next_cursor',
     mixed + '; text(' + plain + '.output)', ';' + shell,
-    mixed + '; tools.skills.read({name:dynamic})', mixed + '; ' + mcp.slice(6),
+    mixed + '; tools.skills.read({name:dynamic})', mixed + '; tools.mcp__demo__find({value:load()})',
+    mixed + '; await missing', mixed + '; await Promise.all([missing])',
+    'const p = ' + plain + '; await Promise.all(["a"].map(name => p.contents))',
+    read + '; const p = ' + shell.slice(6) + '; text(p.output)',
+    read + '; const p = ' + mcp.slice(6) + '; text((await p).contents)',
+    read + '; ' + shell.slice(6) + '; ' + batch(15),
+    'await text("done"); ' + read + '; ' + batch(15), mixed + '; await text(other.contents)',
+    mixed + '; text(-dynamic)', mixed + '; helper(+ -1)', mixed + '; tools[method]({delta:-run()})',
+    mixed + '; await tools.exec_command({cmd:"ls", yield_time_ms:-dynamic})',
+    'text((' + read + ').contents.slice(-1.5))', 'text((' + read + ').contents.slice(+1e20))',
+    mixed + '; const rows = ' + batch(1) + '; text(rows[-1].contents)',
+    mixed + '; const rows = ' + batch(1) + '; text(rows[+1].contents)',
     'helper({option: (tools.skills__read = other)}); ' + read,
     'const method = load("k"); await tools[method]({package:"sample:lint"})',
     read + '; helper(load())', read + '; helper(tools)', read + '; helper?.()',
