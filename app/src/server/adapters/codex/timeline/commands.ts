@@ -144,6 +144,18 @@ function bindingName(node: Node | null, scope: Scope) {
   return name
 }
 
+function isHelperCall(node: Node, scope: Scope) {
+  const call = node.type === 'AwaitExpression' ? node.argument : node
+  if (call.type !== 'CallExpression' || call.optional) return false
+  const { callee } = call
+  if (callee.type === 'Identifier') {
+    if (!bindingName(callee, scope) || callee.name === 'eval' || callee.name === 'Function') return false
+  } else if (callee.type !== 'MemberExpression' || !callee.computed || callee.optional ||
+      callee.object.type !== 'Identifier' || callee.object.name !== 'tools' ||
+      callee.property.type !== 'Identifier') return false
+  return call.arguments.every(arg => arg.type === 'Identifier' ? arg.name !== 'tools' : staticValue(arg, scope.constants))
+}
+
 function stringList(node: Node, scope: Scope) {
   if (node.type === 'Identifier') return scope.lists.get(node.name)
   if (node.type !== 'ArrayExpression' || !node.elements.length || node.elements.length > 16) return
@@ -177,19 +189,23 @@ export function wrapperCommands(code: unknown,
   observe?: (value: ReadRequest | string) => void): Invocation | undefined {
   if (typeof code !== 'string' || code.length > 24_576 || !code.includes('tools')) return
   const steps: (ReadRequest | string | { line: string, workdir?: string, digest: string })[] = []
+  const directReads: ReadRequest[] = []
+  let hasHelper = false
   let compound = false
   let directOutput = false
   let action: Action | undefined
+  const maxCalls = 16
   let calls = 0
 
-  function record(call: Node, { constants }: Scope): Result | undefined {
+  function record(call: Node, { constants }: Scope, topLevel = false): Result | undefined {
     const tool = directTool(call)
-    if (!tool || ++calls > 16) return
+    if (!tool || ++calls > maxCalls) return
     const { method, args } = tool
     if (method === 'skills__read') {
       const read = readRequest(args, constants)
       if (!read) return
       steps.push(read)
+      if (topLevel) directReads.push(read)
       return 'skill'
     }
     if (method.length <= 256 && /^mcp__[a-zA-Z0-9]\w*__[a-zA-Z0-9]\w*$/.test(method)) {
@@ -250,6 +266,11 @@ export function wrapperCommands(code: unknown,
     const printed = expr.type === 'CallExpression' && !expr.optional &&
       expr.callee.type === 'Identifier' && expr.callee.name === 'text' && expr.arguments.length === 1
     if (printed && expr.type === 'CallExpression') expr = expr.arguments[0]
+    if (!context && isHelperCall(expr, scope)) {
+      if (++calls > maxCalls) return
+      hasHelper = true
+      return 'other'
+    }
     // A projected value can never attest a process ID. A partial skill
     // response may establish a request, but never a confirmed read.
     const slice = receiver(expr, 'slice')
@@ -280,7 +301,7 @@ export function wrapperCommands(code: unknown,
           call.type === 'CallExpression' && call.arguments.length === 1) {
         value = batch(call.arguments[0], scope)
       } else {
-        value = record(call, scope)
+        value = record(call, scope, !context)
         directOutput = printed && !field && !slice
       }
     } else if (context === 'map' && !printed) value = record(expr, scope)
@@ -342,7 +363,13 @@ export function wrapperCommands(code: unknown,
     if (!statements(body, { constants: new Map(), lists: new Map(), results: new Map() })) return
     directOutput &&= body.length === 1 && body[0].type === 'ExpressionStatement'
   } catch { return }
-  if (action && steps.length) return
+  // Helpers can change batch inputs. A sibling action or helper also
+  // prevents the wrapper's result from confirming even a single read.
+  if (hasHelper || (action && steps.length)) {
+    if (!directReads.length) return
+    for (const read of directReads) observe?.(read)
+    return { commands: [], directOutput: false, compound: true }
+  }
   // Only expose observations once the whole wrapper passes validation.
   // Calls to the two visitors preserve the original interleaving.
   const commands: string[] = []

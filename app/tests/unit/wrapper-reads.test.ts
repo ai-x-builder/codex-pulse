@@ -76,9 +76,41 @@ test('mixed and repeated operations keep command matching without claiming a dir
     [method, 'command', skill, method], commands)
 })
 
+const mixed = 'helper(dynamic); ' + read
+const sixteenStatements = 'const r = ' + read + '; helper(r);' + 'text(r);'.repeat(14)
+const batch = (size: number) => 'await Promise.all([' + Array(size).fill(read.slice(6)).join(',') + '])'
+
+test('helpers and script actions preserve only direct skill requests in source order', () => {
+  const skill = { package: 'sample:lint' }
+  compound(`
+    const name = "sample:check"
+    ${read}
+    text(await helper({name}, dynamic))
+    const r = await tools.skills.read({name, resource:"SKILL.md"})
+    ${read}
+  `, [skill, { package: 'sample:check', resource: 'SKILL.md' }, skill])
+  compound('await tools.skills__list({}); ' + read, [skill])
+  compound(shell + '; ' + mixed + '; ' + mcp, [skill])
+  compound(mixed + '; for (const p of ["other"]) ' + read +
+    '; await Promise.all(["other"].map(async p => await tools.skills.read({name:p})))', [skill])
+  compound(sixteenStatements, [skill])
+  compound(mixed + '; ' + batch(14), [skill])
+})
+
 test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs without partial observations', () => {
   const steps: unknown[] = []
   for (const code of [
+    'helper(' + JSON.stringify(read) + '); // ' + read,
+    'helper(); async function unused() { ' + read + ' }',
+    'helper(); if (false) ' + read, 'helper(); false && ' + read, 'helper(); throw error; ' + read,
+    mixed + '; const tools = "other"', mixed + '; (' + read + ').slice(0)',
+    mixed + '; const name = load("k"); await tools.skills.read({name})',
+    'const method = load("k"); await tools[method]({package:"sample:lint"})',
+    read + '; helper(load())', read + '; helper(tools)', read + '; helper?.()',
+    read + '; eval(code)', read + '; Function(code)', read + '; await tools[load()]({})',
+    read + '; for (const p of ["one"]) helper(p)', 'helper(); ' + shell + '; ' + mcp,
+    sixteenStatements + 'text(r);', ' '.repeat(24_576) + mixed,
+    mixed + '; ' + batch(15), batch(15) + '; ' + read + '; helper()',
     JSON.stringify(read), 'if (false) ' + read, 'async () => ' + read, 'const tools = "other"; ' + read,
     read + '; text(other.contents)', '/* ' + read + ' */', read + '; if(false) ' + mcp,
     'await tools["skills__read"]({package:"demo"})', 'await other.skills.read({package:"demo"})',
@@ -107,7 +139,7 @@ test('wrapped reads and MCP calls reject ambiguous, dynamic or oversized inputs 
     'await Promise.all(["a"].map(async p => { await Promise.all([' + read + ']) }))',
     'const r = await Promise.all([' + read + ']); text(r[i].contents)',
     'const r = await Promise.all([' + read + ']); text(r[1].contents)',
-    'await Promise.all([' + Array(17).fill(read.slice(6)).join(',') + '])',
+    batch(17),
     'for (const p of [' + Array(9).fill('"a"').join(',') + ']) { ' + read + '; ' + mcp + ' }',
   ]) {
     const result = wrapperCommands(code, () => { steps.push('command'); return undefined }, step => steps.push(step))

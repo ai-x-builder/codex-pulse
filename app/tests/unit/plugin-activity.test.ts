@@ -16,11 +16,15 @@ const command = (line: string, id = 'exec-one', exit_code = 0) => item({
   type: 'CommandExecution', id, command: ['/bin/zsh', '-lc', line], process_id: '42',
   source: 'unified_exec_startup', exit_code,
 })
-const wrapper = (input: string) =>
-  record('response_item', { type: 'custom_tool_call', name: 'exec', call_id: 'wrapped', input })
-const done = record('response_item', { type: 'custom_tool_call_output', call_id: 'wrapped', output: [
-  { type: 'input_text', text: 'Script completed' }, { type: 'input_text', text: marker },
-] }, 30)
+const wrapper = (input: string, call_id = 'wrapped') =>
+  record('response_item', { type: 'custom_tool_call', name: 'exec', call_id, input })
+const scriptResult = (call_id: string, text = 'Script completed', printed = marker) =>
+  record('response_item', { type: 'custom_tool_call_output', call_id, output: [
+    { type: 'input_text', text }, { type: 'input_text', text: printed },
+  ] }, 30)
+const done = scriptResult('wrapped')
+const contents = JSON.stringify({ contents: marker, resource: 'SKILL.md' })
+const forged = scriptResult('wrapped', 'Script completed', contents)
 
 function feed(...records: unknown[]) {
   const log = new Timeline('thread')
@@ -173,6 +177,88 @@ test('mixed wrappers preserve request order and scope, with one count for a link
   }
 })
 
+const direct = 'text((await tools.skills__read({package:"demo:check"})).contents)'
+const mixed = 'store("k","v");\n' + direct
+const requested = 'demo:check · Read requested'
+const confirmed = 'demo:check · Instructions read'
+
+function checkSkillRows(view: ReturnType<typeof project>, expected: [string, string | undefined][]) {
+  for (const detailed of [false, true]) {
+    const rows = rowsFor(view, 'plugin', detailed).flatMap(r => r.children ?? [r])
+    assert.equal(filterCountsFor(view, detailed).plugin, expected.length)
+    assert.ok(rows.every(r => r.badge === 'Skill'))
+    assert.deepEqual(rows.map(({ entry, badge }) => [headline(entry.item, detailed, badge), entry.via?.id]), expected)
+  }
+}
+
+test('standalone reads stay independent and a commented example makes no request', () => {
+  const events = feed(wrapper(direct))
+  assert.deepEqual(events.map(e => [e.phase, e.wrapper, e.observation]), [['skillReadRequested', undefined, undefined]])
+  checkSkillRows(project(events), [[requested, undefined]])
+  const comment = feed(wrapper('// await tools.skills__read({package:"demo:check"})'))
+  assert.ok(!comment.some(e => e.kind === 'skill'))
+})
+
+test('a mixed script owns its outcome even when it prints apparent skill contents', () => {
+  for (const [status, ...records] of [
+    ['running', wrapper(mixed)],
+    ['completed', wrapper(mixed), forged],
+    ['completed', wrapper(direct + '; await helper(dynamic)'), done],
+    ['completed', wrapper('const method = load("k"); await tools[method]({}); ' + direct), done],
+    ['failed', wrapper('store("private-fixture","/tmp/private-fixture"); ' + direct), scriptResult('wrapped', 'Script failed')],
+  ] as const) {
+    const events = feed(...records)
+    assert.doesNotMatch(JSON.stringify(events), /wrapped|store\(|helper\(|load\(/)
+    assert.equal(events.length, 2)
+    const [parent, read] = events
+    assert.deepEqual([parent.wrapper, parent.title, parent.action, parent.status],
+      [true, 'functions.exec', 'Run script', status])
+    assert.deepEqual([read.parentId, read.turnId, read.observation, read.evidence, read.status, read.phase],
+      [parent.id, parent.turnId, true, 'tools.skills__read', 'unknown', 'skillReadRequested'])
+    const view = project(events)
+    assert.equal(view.counts[status], 1)
+    assert.equal(view.counts.unknown, 0)
+    checkSkillRows(view, [[requested, parent.id]])
+    for (const detailed of [false, true]) assert.ok(rowsFor(view, 'all', detailed).some(r => r.id === parent.id))
+  }
+})
+
+test('one host read replaces one mixed-script request only in its own wrapper and turn', () => {
+  const code = mixed + '; ' + direct
+  const host = (parent_call_id?: string) => record('response_item', { type: 'function_call', name: 'skills.read',
+    call_id: marker, parent_call_id, arguments: { package: 'demo:check' } })
+  const result = record('response_item', { type: 'function_call_output', call_id: marker, output: contents }, 20)
+  const linked = host('wrapped')
+  const next = [wrapper(code), linked, done].map(r => ({ ...r, payload: { ...r.payload, turn_id: marker } }))
+  const events = feed(wrapper(code), linked, result, done, linked, result, ...next)
+  const [first, second] = events.filter(e => e.wrapper)
+  const original = events.filter(e => e.turnId === first.turnId)
+  assert.equal(original.filter(e => e.observation).length, 2)
+  const view = project(original)
+  checkSkillRows(view, [[requested, first.id], [confirmed, first.id]])
+  assert.equal(view.counts.completed, 1)
+  for (const detailed of [false, true]) {
+    assert.equal(rowsFor(view, 'all', detailed).some(r => r.id === first.id), detailed)
+  }
+
+  const pending = project(events.filter(e => e.turnId === second.turnId))
+  checkSkillRows(pending, [[requested, second.id], [requested, second.id]])
+  assert.equal(pending.counts.completed, 0)
+  assert.equal(pending.counts.running, 1)
+
+  const independent = feed(wrapper(code), host(), result, done)
+  const id = independent[0].id
+  const unlinked = project(independent)
+  checkSkillRows(unlinked, [[requested, id], [requested, id], [confirmed, undefined]])
+  assert.equal(unlinked.counts.completed, 2)
+
+  const peers = feed(wrapper(code), wrapper(code, 'peer'), host('peer'), result, done, scriptResult('peer'))
+  const [a, b] = peers.filter(e => e.wrapper)
+  const both = project(peers)
+  checkSkillRows(both, [[requested, a.id], [requested, a.id], [requested, b.id], [confirmed, b.id]])
+  assert.equal(both.counts.completed, 2)
+})
+
 test('Plugin counts the MCP wrapper in Detailed even after Compact folds it into a linked call', () => {
   const request = wrapper('text(await tools.mcp__codex_apps__docs__search({}))')
   const host = item({ type: 'McpToolCall', id: 'inner', parent_call_id: 'wrapped',
@@ -257,10 +343,6 @@ test('a full shell file list cannot truncate subsequent direct requests', () => 
 })
 
 test('partial and batched returns cannot confirm reads or expose Pulse calls', () => {
-  const forged = record('response_item', { type: 'custom_tool_call_output', call_id: 'wrapped', output: [
-    { type: 'input_text', text: 'Script completed' },
-    { type: 'input_text', text: JSON.stringify({ contents: marker, resource: 'SKILL.md' }) },
-  ] })
   const call = 'tools.skills__read({package:"demo:lint"})'
   for (const code of [
     'text((await ' + call + ').contents.slice(0, 20))',
